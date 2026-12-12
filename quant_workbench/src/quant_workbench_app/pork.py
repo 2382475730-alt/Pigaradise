@@ -6,6 +6,7 @@ from tkinter import ttk
 
 import pandas as pd
 
+from .display import FONT, px
 from .paths import PROJECT, RUNTIME
 from .swine_data import ROOT, UNIVERSE, all_companies, dump, read, source_documents
 from .swine_engine import STRATEGIES, SwineModel, capital_plan, export_run
@@ -13,7 +14,10 @@ from .widgets import chart, set_text, table, text_panel
 from .swine_deep_panel import DeepResearchMixin, DEEP
 from .swine_allocation import tier_allocation
 from .swine_overview import OverviewMixin
-from .ui_presentation import NoteLabel, UP_COLOR, DOWN_COLOR
+from .ui_presentation import NoteLabel
+from .company_view import CompanyViewMixin
+from .cycle_view import CycleViewMixin
+from .valuation_view import ValuationViewMixin
 
 
 def number(value, scale=1):
@@ -24,124 +28,49 @@ def percent(value):
     return '未取得' if value is None else f'{value:.2%}'
 
 
-class PorkPanel(OverviewMixin,DeepResearchMixin,ttk.Frame):
-    def __init__(self, parent):
+class PorkPanel(OverviewMixin, CycleViewMixin, CompanyViewMixin, ValuationViewMixin,
+                DeepResearchMixin, ttk.Frame):
+    @staticmethod
+    def prepare():
+        # This part may run on a worker. Keep it free of Tk and plotting calls.
+        return all_companies(), SwineModel(), read(DEEP/'model/results.json')
+
+    def __init__(self, parent, prepared=None):
         super().__init__(parent)
-        self.records = all_companies()
+        self.records, self.model, self.deep = prepared or self.prepare()
         self.by_code = {r['code']: r for r in self.records}
-        self.model = SwineModel()
         self.result = None
-        self.deep = read(DEEP/'model/results.json')
         self.allocation_policy=read(PROJECT/'config/swine_allocation.json')
         self.allocation_result=tier_allocation(self.deep['profiles'],self.deep['costs'],self.allocation_policy)
-        self.pages = ttk.Notebook(self)
+        self.pages = ttk.Notebook(self, style='Main.TNotebook')
         self.pages.pack(fill='both', expand=True)
         self.frames = {}
         for key, name in [('cycle','行业周期'), ('companies','公司经营'), ('valuation','估值观察'),
                           ('replay','建仓实验'), ('capital','资金适配'), ('evidence','证据与讨论')]:
-            page = ttk.Frame(self.pages, padding=10)
+            page = ttk.Frame(self.pages, padding=px((18, 13, 18, 12)))
             self.pages.add(page, text=name)
             self.frames[key] = page
-        for build in (self.build_cycle,self.build_companies,self.build_valuation,self.build_replay,self.build_capital,self.build_evidence):
+        if prepared is None:
+            for _ in self.build_steps():
+                pass
+
+    def build_steps(self):
+        for build in (self.build_cycle, self.build_companies, self.build_valuation,
+                      self.build_replay, self.build_capital, self.build_evidence):
             build()
-        self.build_deep_research()
+            yield
+        yield from self.build_deep_research()
+        for key in ('replay', 'capital', 'evidence'):
+            self.pages.forget(self.frames[key])
         self.build_overview()
+        yield
+        from .valuation_display import build_display
+        build_display(self)
 
     def label(self, parent, text, heading=False):
         item = NoteLabel(parent, text=text, heading=heading)
         item.pack(anchor='w', fill='x', pady=(3,5))
         return item
-
-    def build_cycle(self):
-        page = self.split_research_page('cycle','周期概览','供给传导与饲料')
-        data = read(ROOT / 'results/cycle.json')
-        self.label(page, data['headline'], True)
-        self.label(page, '观察日期 2026-10-25 · 原始公告 / 官方统计 · 月报售价覆盖4家公司，其余未补造序列')
-        metrics = table(page, [('观察指标',260), ('数值',140), ('期间',230), ('同比',100)], height=5)
-        for item in data['facts']:
-            metrics.insert('', 'end', values=(item['indicator'], f"{item['value']:,.2f} {item['unit']}", item['period'],
-                                             f"{item['yoy']:+.1f}%" if 'yoy' in item else '政策目标'))
-        bottom = ttk.Frame(page)
-        bottom.pack(side='bottom', fill='x')
-        self.label(bottom, data['interpretation'])
-        self.label(bottom, '下一步验证：猪价是否覆盖同口径成本 → 经营现金流是否改善 → 净资产是否停止消耗。\n公司月报价格有区域、品种与渠道差异，不用于直接排名成本竞争力。')
-        self.cycle_figure, self.cycle_canvas = chart(page, 230)
-        ax = self.cycle_figure.add_subplot()
-        monthly = pd.DataFrame(read(ROOT / 'results/monthly_operations.json'))
-        for code, group in monthly.groupby('code'):
-            group = group.sort_values('month')
-            name = next(r['name'] for r in self.records if r['code'].startswith(code))
-            ax.plot(pd.to_datetime(group.month), group.price_per_kg, marker='o', markersize=3, label=name)
-        ax.set_ylabel('月报商品猪售价 / 元每公斤')
-        ax.grid(alpha=.2)
-        ax.legend(ncol=4, fontsize=9)
-        self.cycle_figure.tight_layout()
-        self.cycle_canvas.draw_idle()
-
-    def build_companies(self):
-        page = self.split_research_page('companies','经营与成本','现金承受力')
-        self.label(page, '公司业务与财务比较', True)
-        self.label(page, '核心6家、观察3家；其余候选列明排除原因。金额亿元，各公司报告期见表。公司池用于研究，持仓由所选规则计算。')
-        filter_bar=ttk.Frame(page)
-        filter_bar.pack(fill='x')
-        ttk.Label(filter_bar,text='显示范围').pack(side='left')
-        self.company_scope=tk.StringVar(value='核心生猪公司')
-        scope=ttk.Combobox(filter_bar,textvariable=self.company_scope,values=['核心生猪公司','观察公司','全部候选及边界'],state='readonly',width=22)
-        scope.pack(side='left',padx=8)
-        scope.bind('<<ComboboxSelected>>',self.filter_companies)
-        self.company_table = table(page, [('公司 / 分类',190), ('报告期',100), ('营收',100), ('归母净利',100),
-                                          ('经营现金流',120), ('资产负债率',110)], height=6)
-        controls = ttk.Frame(page)
-        controls.pack(fill='x')
-        ttk.Button(controls,text='打开所选公司当前财报',command=self.open_company_document).pack(side='left')
-        ttk.Button(controls,text='已核实成本原文',command=self.open_cost_document).pack(side='left',padx=5)
-        self.company_note = ttk.Label(controls,style='Sub.TLabel')
-        self.company_note.pack(side='left',padx=10)
-        self.company_detail = text_panel(page)
-        self.company_table.bind('<<TreeviewSelect>>', self.show_company)
-        self.filter_companies()
-
-    def filter_companies(self,_=None):
-        labels={'core':'核心','watch':'观察','excluded':'排除'}
-        group={'核心生猪公司':'core','观察公司':'watch'}.get(self.company_scope.get())
-        rows=[r for r in self.records if group is None or r['group']==group]
-        self.company_table.delete(*self.company_table.get_children())
-        for r in rows:
-            self.company_table.insert('','end',iid=r['code'],values=(r['name']+' / '+labels[r['group']],r['period'],
-                number(r['revenue'],1e8),number(r['net_profit'],1e8),number(r['operating_cashflow'],1e8),percent(r['debt_ratio'])))
-        if rows:
-            self.company_table.selection_set(rows[0]['code'])
-            self.show_company()
-
-    def show_company(self, _=None):
-        selected = self.company_table.selection()
-        if not selected:
-            return
-        r = self.by_code[selected[0]]
-        business = '\n'.join(f"  {b['bz_item']}：{number(b.get('bz_sales'),1e8)} 亿元" for b in r['business']
-                             if b['bz_item'] not in ('产品', '合计特别调整'))
-        cashflow,capex = r['operating_cashflow'],r['capex_cash']
-        cash_after = cashflow-capex if cashflow is not None and capex is not None else None
-        notes = []
-        if r['net_profit'] is not None and r['net_profit'] < 0:
-            notes.append('本期亏损，PE难以衡量估值；需检验盈利恢复后的利润水平与持续性。')
-        if r['debt_ratio'] is not None and r['debt_ratio'] >= .7:
-            notes.append('资产负债率达到70%以上，需核对短债、授信、受限资金和再融资安排。70%为本页筛查阈值。')
-        if cash_after is not None and cash_after < 0:
-            notes.append('经营现金流不足以覆盖本期购建长期资产支出，需关注资金来源与资本开支节奏。')
-        cost = next((x for x in self.deep['costs'] if x['code']==r['code']),None)
-        cost_text = f"{cost['period']}：{cost['value']} 元/kg，{cost['definition']}；原文位置 {cost['locator']}。成本对应上述期间。" if cost else '可比单位完全成本尚未核实，毛利率无法换算为该项成本。'
-        content = (f"{r['name']}  {r['code']}\n\n研究边界：{r['reason']}\n\n"
-                f"财务报告期：{r['period']}；公告日期：{r['ann_date']}。不同期间不能直接比较累计增长。\n"
-                f"货币资金：{number(r['cash'],1e8)}亿元；债务代理：{number(r['debt_proxy'],1e8)}亿元。\n"
-                '债务代理=短借+长借+债券+一年内到期非流动负债，可能含非借款项且未覆盖全部租赁；货币资金未扣受限，不能直接当净债务。\n'
-                f"经营现金流减购建长期资产现金：{number(cash_after,1e8)}亿元（非严格自由现金流）。\n\n经营风险提示\n"
-                +'\n'.join(notes or ['当前筛查未触发亏损、高负债或现金支出缺口提示；其他风险需结合公司明细检查。'])+'\n\n'
-                f"成本证据\n{cost_text}\n\n2026H1业务收入（原报表口径）\n{business}\n\n"
-                '分部可能含内部销售抵消；不加总含“合计”的行，不按90%硬筛。\n'
-                '继续研究：单位成本构成、生产效率、出栏结构、减值与现金回收。')
-        set_text(self.company_detail,content)
-        self.company_note.configure(text=f"{r['name']} · 报告期、公告日期与来源见下方明细")
 
     def open_cost_document(self):
         selected=self.company_table.selection()
@@ -164,83 +93,6 @@ class PorkPanel(OverviewMixin,DeepResearchMixin,ttk.Frame):
             os.startfile(PROJECT / docs[0]['path'])
         else:
             self.company_note.configure(text='此候选未下载原报表；财务表仅有数据源记录。')
-
-    def build_valuation(self):
-        page=self.split_research_page('valuation','历史估值','跨周期恢复模型')
-        self.label(page,'估值需要盈利恢复与资产质量共同支持',True)
-        controls=ttk.Frame(page)
-        controls.pack(fill='x')
-        self.valuation_names={self.by_code[c]['name']+' '+c:c for c in UNIVERSE['core']}
-        self.valuation_company=tk.StringVar(value=next(iter(self.valuation_names)))
-        choice=ttk.Combobox(controls,textvariable=self.valuation_company,values=list(self.valuation_names),state='readonly',width=23)
-        choice.pack(side='left')
-        choice.bind('<<ComboboxSelected>>',self.draw_valuation)
-        ttk.Label(controls,text='情景PB').pack(side='left',padx=(15,4))
-        self.scenario_pb=tk.StringVar(value='2.0')
-        ttk.Entry(controls,textvariable=self.scenario_pb,width=7).pack(side='left')
-        ttk.Label(controls,text='净资产折损%').pack(side='left',padx=(12,4))
-        self.haircut=tk.StringVar(value='10')
-        ttk.Entry(controls,textvariable=self.haircut,width=7).pack(side='left')
-        ttk.Button(controls,text='更新情景',command=self.draw_valuation).pack(side='left',padx=10)
-        self.valuation_summary=self.label(page,'')
-        self.valuation_scenario=self.label(page,'')
-        self.label(page,'PB情景只是参数敏感性，不是目标价。历史自2016年或上市后起；巨星从重组后2021年起。负PE不作低估依据。')
-        bottom=ttk.Frame(page)
-        bottom.pack(side='bottom',fill='x')
-        self.valuation_detail=text_panel(bottom)
-        self.valuation_detail.configure(height=5)
-        self.valuation_figure,self.valuation_canvas=chart(page,240)
-        self.draw_valuation()
-
-    def draw_valuation(self,_=None):
-        r=self.by_code[self.valuation_names.get(self.valuation_company.get(),self.valuation_company.get())]
-        try:
-            multiple=float(self.scenario_pb.get())
-            haircut=float(self.haircut.get())/100
-            if not 0<multiple<=20 or not 0<=haircut<1:
-                raise ValueError
-        except ValueError:
-            self.valuation_scenario.configure(text='请输入0至20之间的正PB，以及0至100%（不含100）的净资产折损。')
-            self.valuation_summary.configure(text=f"{r['name']} · 输入无效，旧情景已清除")
-            self.valuation_figure.clear()
-            self.valuation_canvas.draw_idle()
-            set_text(self.valuation_detail,'参数有效后重新显示估值观察，避免把上一家公司的图表当成当前结果。')
-            return
-        pe=number(r['pe_ttm']) if r['pe_ttm'] and r['pe_ttm']>0 else '亏损/不适用'
-        self.valuation_summary.configure(text=f"{r['name']} · {r['quote_date']}收盘 {number(r['close'])}元 · 数据源总市值 {number(r['market_cap'],1e8)}亿元 · PB {number(r['pb'])} · PE(TTM) {pe}")
-        if r['pb'] and r['pb']>0:
-            implied=r['close']/r['pb']
-            scenario=implied*(1-haircut)*multiple
-            self.valuation_scenario.configure(text=f"参考每股净资产=股价/PB={implied:.2f}元；折损{haircut:.0%}、PB={multiple:g}时价格={scenario:.2f}元。相对现价{scenario/r['close']-1:+.1%}，不代表上涨概率。")
-        history_path=ROOT/'data/history'/f"{r['code']}.json"
-        raw=read(history_path if history_path.exists() else ROOT/'data'/f"{r['code']}.json")
-        frame=pd.DataFrame(raw['daily_basic']).drop_duplicates('trade_date').sort_values('trade_date')
-        frame=frame[frame.trade_date>=r['pb_start']]
-        self.valuation_figure.clear()
-        ax=self.valuation_figure.add_subplot(121)
-        ax.plot(pd.to_datetime(frame.trade_date),frame.pb,color='#2f6e89')
-        ax.axhline(multiple,color='#ba873c',linestyle='--',label='输入情景PB')
-        ax.set_ylabel('PB（数据源口径）')
-        ax.grid(alpha=.2)
-        ax.legend()
-        profit=self.valuation_figure.add_subplot(122)
-        annual=[x for x in r['annual_history'] if x['net_profit'] is not None]
-        profit.bar([x['year'] for x in annual],[x['net_profit']/1e8 for x in annual],color=[UP_COLOR if x['net_profit']>=0 else DOWN_COLOR for x in annual])
-        profit.axhline(0,color='#7b8794',linewidth=.6)
-        profit.set_title('年度归母净利（含非经常项）/ 亿元',fontsize=10)
-        profit.tick_params(axis='x',rotation=45,labelsize=8)
-        profit.grid(axis='y',alpha=.2)
-        self.valuation_figure.tight_layout()
-        self.valuation_canvas.draw_idle()
-        required='；'.join(f"{multiple}倍需{r['market_cap']/multiple/1e8:.2f}亿元" for multiple in (10,15,20))
-        set_text(self.valuation_detail,f"当前PB在{r['pb_start']}以来{r['pb_count']}个观察中的分位：{percent(r['pb_percentile'])}。\n"
-                 f"{r['history_scope']}。年度历史来自新采集财务API；最新报告的42项核心金额已对原文定位，未声称所有历史年报逐页复核。\n"
-                 f"反向盈利检验：现有市值若对应正常化PE，{required}的年归母净利润。倍数是情景，不是推荐估值。\n"
-                 '跨周期持有要核对：这些利润需要怎样的猪价、单位成本、销量与资产周转；不能把高景气单年利润当永久能力。\n'
-                 '历史归母利润包含非经常项目；重整收益、资产处置和减值须另行拆解，不能直接当正常化盈利。\n'
-                 '低分位只说明相对本样本便宜；减值、持续亏损、股本变化会改变分母。\n'
-                 '总市值来自数据源（万元转元）；A/H公司不等于分别按两地价格计算的真实总市值。\n'
-                 '未建立完整盈利预测及独立DCF，不把PB敏感性包装为估值结论。结合经营页的成本、现金流、负债判断。')
 
     def build_replay(self):
         page=self.frames['replay']
@@ -266,7 +118,7 @@ class PorkPanel(OverviewMixin,DeepResearchMixin,ttk.Frame):
         self.rolling_note=self.label(bottom,'')
         self.label(bottom,'单位模型允许碎股、无最低佣金；佣金万3、过户成本万0.1、卖出税费万5、单边滑点10bp为研究假设。分红扣留20%保守估计；期末未清仓。')
         self.replay_figure,self.replay_canvas=chart(page,220)
-        self.recalculate()
+        # This retired view has no tab. A requested replay still runs explicitly.
 
     def recalculate(self):
         start=pd.Timestamp(self.date.get())
@@ -341,7 +193,7 @@ class PorkPanel(OverviewMixin,DeepResearchMixin,ttk.Frame):
         self.scale_table.configure(height=3)
         self.capital_notes=text_panel(page,'')
         self.capital_notes.configure(height=3,pady=5,padx=5)
-        self.calculate_capital()
+        self.capital_result = None
 
     def calculate_capital(self):
         try:
@@ -412,7 +264,7 @@ class PorkPanel(OverviewMixin,DeepResearchMixin,ttk.Frame):
         bottom=ttk.Frame(page)
         bottom.pack(side='bottom',fill='x')
         self.label(bottom,'讨论笔记（仅保存本地，不会改变策略参数）')
-        self.notes=tk.Text(bottom,height=4,wrap='word',font=('Microsoft YaHei',10))
+        self.notes=tk.Text(bottom,height=4,wrap='word',font=(FONT,10))
         self.notes.pack(fill='x')
         path=RUNTIME/'research/swine_discussion.txt'
         if path.exists():
@@ -442,6 +294,7 @@ class PorkPanel(OverviewMixin,DeepResearchMixin,ttk.Frame):
     def state(self):
         return {'version':'swine_v3','tab':self.pages.index(self.pages.select()),'date':self.date.get(),
                 'strategy':self.strategy.get(),'horizon':self.horizon.get(),'capital':self.capital.get(),
+                'operations': self.company_state(), 'cycle': self.cycle_state(), 'market': self.market_board.state(),
                 'company':self.valuation_company.get(),'scenario_pb':self.scenario_pb.get(),'haircut':self.haircut.get(),
                 'deep':{key:getattr(self,key).get() for key in self.deep_state_fields},
                 'research_tabs':{key:book.index(book.select()) for key,book in self.research_books.items()},
@@ -450,6 +303,9 @@ class PorkPanel(OverviewMixin,DeepResearchMixin,ttk.Frame):
     def restore(self,state):
         if state.get('version') not in ('swine_v2','swine_v3'):
             return
+        self.restore_company(state.get('operations'))
+        self.restore_cycle(state.get('cycle', {}))
+        self.market_board.restore(state.get('market', {}))
         if state.get('date') in [d.strftime('%Y-%m-%d') for d in self.model.entry_dates]:
             self.date.set(state['date'])
         if state.get('strategy') in STRATEGIES.values():
@@ -472,6 +328,8 @@ class PorkPanel(OverviewMixin,DeepResearchMixin,ttk.Frame):
                 getattr(self,key).set(value)
         for key,index in state.get('research_tabs',{}).items():
             if key in self.research_books and isinstance(index,int) and 0<=index<len(self.research_books[key].tabs()):self.research_books[key].select(index)
-        self.calculate_supply();self.calculate_funding();self.calculate_recovery();self.calculate_profit_bridge();self.calculate_allocation()
-        self.calculate_capital()
-        self.recalculate()
+        self.calculate_supply()
+        self.calculate_funding()
+        self.calculate_recovery()
+        self.calculate_profit_bridge()
+        self.calculate_allocation(refresh_capital=False)

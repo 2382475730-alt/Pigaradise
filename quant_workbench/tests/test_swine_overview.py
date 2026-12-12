@@ -15,6 +15,24 @@ def test_policy_threshold_endpoints(value, prefix):
     assert capacity_zone(value)[0].startswith(prefix)
 
 
+def test_published_snapshot_is_used_until_local_update_is_complete(tmp_path):
+    from quant_workbench_app.swine_overview import overview_root
+
+    old = tmp_path / 'runtime/research/swine_overview_20261029'
+    new = tmp_path / 'runtime/research/swine_overview_20261105'
+    config = {'swine_overview_root': new.relative_to(tmp_path).as_posix()}
+    old.mkdir(parents=True)
+    (old / 'overview.json').touch()
+    (old / 'sources.json').touch()
+    assert overview_root(tmp_path, config) == old
+    new.mkdir()
+    (new / 'overview.json').touch()
+    assert overview_root(tmp_path, config) == old
+    (new / 'sources.json').touch()
+    assert overview_root(tmp_path, config) == new
+    assert overview_root(tmp_path, {'swine_overview_root': 'custom'}) == tmp_path / 'custom'
+
+
 def test_cash_excludes_dedicated_money_even_when_reported_as_cash_equivalents():
     data = json.loads((OVERVIEW_ROOT / 'overview.json').read_text(encoding='utf-8'))
     rows = {r['code']: r for r in data['companies']}
@@ -51,5 +69,19 @@ def test_sources_hashes_dates_and_statistical_scope():
     assert data['industry']['slaughter']['period'] == '2026年1—9月'
     assert data['industry']['pork_output']['value'] == 4508
     assert '非全国官方统计' in data['psy']['scope']
-    assert data['latest_price']['observation_date'] == '2026-10-22'
-    assert data['latest_price']['published_date'] == '2026-10-27'
+    assert data['latest_price']['observation_date'] == '2026-10-29'
+    assert data['latest_price']['published_date'] == '2026-11-04'
+
+
+def test_industry_refresh_keeps_company_snapshot_and_weekly_basis():
+    from quant_workbench_app.paths import PROJECT
+    data = json.loads((OVERVIEW_ROOT / 'overview.json').read_text(encoding='utf8'))
+    old = json.loads((PROJECT / 'runtime/research/swine_overview_20261029/overview.json').read_text(encoding='utf8'))
+    assert data['companies'] == old['companies']
+    assert data['capacity'] == old['capacity']
+    assert data['industry'] == old['industry']
+    assert data['latest_price']['hog'] == 10.41
+    assert data['latest_price']['wow_pct'] == -2.8
+    assert data['weekly_products']['corn']['value'] == 2.41
+    assert data['price_history'][-1]['source'] == data['latest_price']['source']
+    assert len({r['period'] for r in data['price_history']}) == len(data['price_history'])

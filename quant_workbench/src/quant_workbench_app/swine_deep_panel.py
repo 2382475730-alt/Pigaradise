@@ -4,7 +4,8 @@ import os
 import tkinter as tk
 from tkinter import ttk
 import pandas as pd
-from matplotlib.dates import MonthLocator,YearLocator,DateFormatter
+from matplotlib.dates import YearLocator,DateFormatter
+from .display import geometry, px
 from .paths import PROJECT,RUNTIME
 from .swine_data import read,dump
 from .swine_valuation import recovery_value,funding_stress,supply_change,profit_requirement
@@ -22,17 +23,21 @@ class DeepResearchMixin:
     def overview_navigate(self,section):
         selected=self.overview_table.selection()
         code=selected[0] if selected else next(iter(self.deep_profiles))
-        if section=='allocation':
-            self.pages.select(self.frames['companies']);self.research_books['companies'].select(3)
-            self.allocation_table.selection_set(code);self.show_allocation_reason()
-        elif section in ('companies','funding'):
+        if section in ('companies','funding'):
             self.pages.select(self.frames['companies'])
             self.research_books['companies'].select(1 if section=='funding' else 0)
             self.company_scope.set('核心生猪公司');self.filter_companies()
-            self.company_table.selection_set(code);self.show_company()
+            self.company_table.selection_set(code)
+            self.company_table.focus(code)
+            self.company_table.see(code)
+            self.show_company()
             self.funding_company.set(next(k for k,v in self.deep_names.items() if v==code));self.calculate_funding()
         elif section=='valuation':
-            self.pages.select(self.frames['valuation']);self.research_books['valuation'].select(1)
+            self.pages.select(self.frames['valuation'])
+            if self.valuation_display_details:
+                self.toggle_valuation_details()
+            self.valuation_company.set(next(k for k,v in self.valuation_names.items() if v==code))
+            self.draw_valuation()
             self.recovery_company.set(next(k for k,v in self.deep_names.items() if v==code));self.calculate_recovery()
         else:
             self.open_deep_report()
@@ -43,18 +48,21 @@ class DeepResearchMixin:
         self.winfo_toplevel().document('生猪行业、公司与跨周期恢复研究',read_report(path),source=path)
 
     def open_source_catalog(self):
-        window=tk.Toplevel(self);window.title('本轮新采集的来源与原文');window.geometry('1000x680')
+        window=tk.Toplevel(self);window.title('研究来源与原文');window.geometry(geometry(1000, 680))
+        window.minsize(px(850), px(530))
         bar=ttk.Frame(window,padding=7);bar.pack(fill='x')
         ttk.Label(bar,text='按公司代码、名称、标题或日期查找').pack(side='left')
         query=tk.StringVar();ttk.Entry(bar,textvariable=query,width=40).pack(side='left',padx=7)
         status=ttk.Label(bar,text='');status.pack(side='left')
-        view=table(window,[('来源',490),('公布日期',110),('类型',130)],15)
+        view=table(window,[('来源',450),('公布日期',110),('类型',260)],13)
+        window.bind('<Configure>', lambda e: view.configure(height=max(6, (e.height-px(265))//px(30)))
+                    if e.widget is window else None)
         records={s['id']:s for s in read(DEEP/'evidence/sources.json') if s['admission']=='accepted'}
         detail=text_panel(window);detail.configure(height=4)
         def show(_=None):
             selected=view.selection()
             if selected:
-                s=records[selected[0]];set_text(detail,f"来源：{s['url']}\n取得时间：{s['retrieved_at']}\n定位：{s['publication_evidence']}\n本地原件：{s['local_path']}")
+                s=records[selected[0]];set_text(detail,f"{s['title']}  ·  {s['publisher']}\n来源：{s['url']}\n取得时间：{s['retrieved_at']}\n定位：{s['publication_evidence']}\n本地原件：{s['local_path']}")
         def open_original():
             selected=view.selection()
             if not selected:return
@@ -71,7 +79,8 @@ class DeepResearchMixin:
             if view.get_children():view.selection_set(view.get_children()[0]);show()
             else:set_text(detail,'未找到匹配来源。')
         view.bind('<<TreeviewSelect>>',show)
-        ttk.Button(window,text='打开所选原件',command=open_original).pack(anchor='w',padx=10,pady=5)
+        window.open_button = ttk.Button(bar, text='打开所选原件', command=open_original, style='Accent.TButton')
+        window.open_button.pack(side='right', padx=5)
         query.trace_add('write',filter_sources);filter_sources()
         window.source_query=query;window.source_view=view
         return window
@@ -96,11 +105,13 @@ class DeepResearchMixin:
         return old
 
     def build_deep_research(self):
-        self.deep=read(DEEP/'model/results.json')
         self.deep_profiles={r['code']:r for r in self.deep['profiles']}
         self.deep_names={r['name']+' '+r['code']:r['code'] for r in self.deep['profiles']}
-        self.build_supply_research();self.build_funding_research();self.build_recovery_research()
-        self.build_history_cycle();self.build_price_cycle();self.build_earnings_quality();self.build_profit_bridge();self.build_allocation()
+        for build in (self.build_supply_research, self.build_funding_research, self.build_recovery_research,
+                      self.build_history_cycle, self.build_price_cycle, self.build_earnings_quality,
+                      self.build_profit_bridge, self.build_allocation):
+            build()
+            yield
 
     def price_history_frame(self):
         rows=read(DEEP/'model/price_history.json')['rows']
@@ -108,8 +119,8 @@ class DeepResearchMixin:
         return frame.reindex(pd.date_range(frame.index.min(),frame.index.max(),freq='MS'))
 
     def build_price_cycle(self):
-        page=ttk.Frame(self.research_books['cycle'],padding=7);self.research_books['cycle'].add(page,text='猪价与饲料周期')
-        self.label(page,'猪价与饲料价格',True)
+        page=ttk.Frame(self.research_books['cycle'],padding=7);self.research_books['cycle'].add(page,text='历史周样本')
+        self.label(page,'猪价与饲料价格    ·    2026-10-25 研究快照',True)
         s=self.deep['price_history_summary']
         self.label(page,f"农业农村部原文重采：{s['observations']}个月样本；每月第3周，2026年10月为最新第2周。非月平均、非完整周序列，不用于确定周期最低点。")
         bottom=ttk.Frame(page);bottom.pack(side='bottom',fill='x')
@@ -120,17 +131,22 @@ class DeepResearchMixin:
         ttk.Button(row,text='原始来源目录',command=self.open_source_catalog).pack(side='left',padx=5)
         self.price_cycle_figure,self.price_cycle_canvas=chart(page,250)
         frame=self.price_history_frame();a=self.price_cycle_figure.add_subplot(121);b=self.price_cycle_figure.add_subplot(122)
-        a.plot(frame.index,frame.hog,label='生猪',color='#b87952');a.plot(frame.index,frame.piglet,label='仔猪',color='#2a7588')
+        a.plot(frame.index,frame.hog,label='生猪',color='#b87952');a.plot(frame.index,frame.piglet,label='仔猪',color='#272729')
         a.set_ylabel('元/kg');a.legend(fontsize=8);a.set_title('生猪与仔猪，口径各自可比',fontsize=9)
-        b.plot(frame.index,frame.hog_corn_ratio,label='猪粮比',color='#2a7588');b.plot(frame.index,frame.hog_feed_ratio,label='猪料比',color='#71978b')
+        b.plot(frame.index,frame.hog_corn_ratio,label='猪粮比',color='#272729');b.plot(frame.index,frame.hog_feed_ratio,label='猪料比',color='#887298')
         b.set_ylabel('价格比值');b.legend(fontsize=8);b.set_title('同一观察周价格相除，不是利润',fontsize=9)
         for ax in (a,b):ax.xaxis.set_major_locator(YearLocator());ax.xaxis.set_major_formatter(DateFormatter('%Y'));ax.grid(alpha=.2)
-        self.price_cycle_figure.tight_layout();self.price_cycle_canvas.draw_idle()
+        self.price_cycle_figure.set_layout_engine('tight', pad=.7);self.price_cycle_canvas.draw_idle()
 
     def open_price_observations(self):
-        window=tk.Toplevel(self);window.title('全国生猪与饲料价格：逐期证据');window.geometry('1060x660')
-        self.label(window,'全国集贸市场采样；每月第3周，2026年10月为第2周。价格元/kg，非月均价。')
-        view=table(window,[('期间',85),('采集日',110),('公布日',110),('生猪',80),('仔猪',80),('玉米',80),('豆粕',80),('育肥料',80),('猪料比',90)],17)
+        window=tk.Toplevel(self);window.title('全国生猪与饲料价格：逐期证据');window.geometry(geometry(1060, 660))
+        window.minsize(px(850), px(510))
+        bar=ttk.Frame(window, padding=(12, 8))
+        bar.pack(fill='x')
+        ttk.Label(bar,text='全国集贸市场    ·    每月第 3 周，2026 年 10 月取第 2 周    ·    元/公斤').pack(side='left')
+        view=table(window,[('期间',85),('采集日',110),('公布日',110),('生猪',80),('仔猪',80),('玉米',80),('豆粕',80),('育肥料',80),('猪料比',90)],14)
+        window.bind('<Configure>', lambda e: view.configure(height=max(6, (e.height-px(235))//px(30)))
+                    if e.widget is window else None)
         records={r['period']:r for r in read(DEEP/'model/price_history.json')['rows']}
         sources={s['id']:s for s in read(DEEP/'evidence/sources.json')}
         for key,r in records.items():view.insert('','end',iid=key,values=(key,r['observation_date'] or '未明确',r['published_date'],*[f"{r[k]:.2f}" for k in ('hog','piglet','corn','soymeal','feed','hog_feed_ratio')]))
@@ -143,13 +159,26 @@ class DeepResearchMixin:
             if not view.selection():return
             s=sources[records[view.selection()[0]]['source']];path=(DEEP/s['local_path']).resolve()
             if path.is_relative_to(DEEP.resolve()) and path.is_file():os.startfile(path)
-        ttk.Button(window,text='打开所选期间原文',command=original).pack(anchor='w',padx=8,pady=5)
-        view.bind('<<TreeviewSelect>>',show);view.selection_set(next(reversed(records)));view.see(next(reversed(records)));show()
+        window.open_button = ttk.Button(bar, text='打开所选期间原文', command=original, style='Accent.TButton')
+        window.open_button.pack(side='right')
+        view.bind('<<TreeviewSelect>>',show)
+        def reveal_selection():
+            if view.selection():
+                selected = view.selection()[0]
+                if selected == next(reversed(records)):
+                    view.yview_moveto(1.0)
+                else:
+                    view.see(selected)
+        view.bind('<Configure>', lambda _: view.after_idle(reveal_selection), add='+')
+        view.selection_set(next(reversed(records)))
+        view.see(next(reversed(records)))
+        show()
         window.price_view=view
         return window
 
     def build_allocation(self):
-        page=ttk.Frame(self.research_books['companies'],padding=7);self.research_books['companies'].add(page,text='分档与条件权重')
+        # Historical strategy models remain available for replay and export tests only.
+        page=ttk.Frame(self.frames['capital'],padding=7)
         self.label(page,'候选额度与估值条件',True)
         self.label(page,'成本、现金、估值三项分别显示。全部使用当前研究资料，未回填至6月；默认25%终态ROE是一组可修改情景。')
         row=ttk.Frame(page);row.pack(fill='x')
@@ -158,7 +187,6 @@ class DeepResearchMixin:
             ttk.Label(row,text=label).pack(side='left',padx=4);ttk.Entry(row,textvariable=var,width=6).pack(side='left')
         ttk.Button(row,text='重算分档',command=self.calculate_allocation).pack(side='left',padx=5)
         ttk.Button(row,text='导出权重依据',command=self.export_allocation).pack(side='left')
-        ttk.Button(row,text='查看资金适配',command=lambda:self.pages.select(self.frames['capital'])).pack(side='left',padx=5)
         ttk.Button(row,text='假设敏感性',command=self.show_allocation_sensitivity).pack(side='left')
         footer=ttk.Frame(page);footer.pack(side='bottom',fill='x')
         self.allocation_table=table(page,[('公司',95),('成本证据',150),('现金承受力',115),('档位',55),('条件价/现价',110),('候选额度',90),('估值释放',90),('当前条件权重',120)],6)
@@ -168,7 +196,7 @@ class DeepResearchMixin:
         self.allocation_reason=text_panel(page,'');self.allocation_reason.configure(height=6,padx=10,pady=5)
         self.label(footer,'A/B/C/D候选单位3/2/1/0，单名上限30%/20%/10%/0；条件价/现价≥1.25/1/0.75时释放100%/50%/25%。完整分档定义见研究说明。')
         self.label(footer,'三年ROE−10%/0%/10%，过渡分红30%，披露后权益变化0；阈值为研究假设，未按收益优化。')
-        self.calculate_allocation()
+        self.calculate_allocation(refresh_capital=False)
 
     def calculate_allocation(self,refresh_capital=True):
         try:
@@ -214,22 +242,23 @@ class DeepResearchMixin:
         self.winfo_toplevel().document('分档条件权重的估值敏感性','\n\n'.join(lines))
 
     def build_profit_bridge(self):
-        page=ttk.Frame(self.research_books['valuation'],padding=7);self.research_books['valuation'].add(page,text='盈利需要怎样的价差')
-        self.label(page,'估值对应的售价、成本与销量',True)
-        self.label(page,'仅三家公司月报有可配对的商品猪收入与公斤价。按1—9月收入÷价格推算重量再年化，含内部销售；其余公司不补造。')
+        page=ttk.Frame(self.research_books['valuation'],padding=7);self.research_books['valuation'].add(page,text='经营条件反推')
+        self.label(page,'估值对应的售价、成本与销量    ·    行情快照 2026-10-23',True)
+        self.label(page,'3 家公司披露了可配对的商品猪收入与公斤价。用 2026 年 1—9 月收入除以售价估算重量后年化，含内部销售。')
         self.bridge_names={name:code for name,code in self.deep_names.items() if any(s['code']==code[:6] for s in self.deep['price_sensitivity'])}
         row=ttk.Frame(page);row.pack(fill='x')
         self.bridge_company=tk.StringVar(value=next(iter(self.bridge_names)))
+        ttk.Label(row,text='公司').pack(side='left',padx=(0,5))
         combo=ttk.Combobox(row,textvariable=self.bridge_company,values=list(self.bridge_names),state='readonly',width=23);combo.pack(side='left');combo.bind('<<ComboboxSelected>>',self.calculate_profit_bridge)
         self.bridge_pe=tk.StringVar(value='15');self.bridge_cost=tk.StringVar(value='12');self.bridge_volume=tk.StringVar(value='0')
         for label,var in [('正常化PE假设',self.bridge_pe),('完全成本情景',self.bridge_cost),('重量变化%',self.bridge_volume)]:
             ttk.Label(row,text=label).pack(side='left',padx=4);ttk.Entry(row,textvariable=var,width=5).pack(side='left')
-        ttk.Button(row,text='反算经营条件',command=self.calculate_profit_bridge).pack(side='left',padx=5)
+        ttk.Button(row,text='反算经营条件',style='Accent.TButton',command=self.calculate_profit_bridge).pack(side='left',padx=5)
         ttk.Button(row,text='导出情景',command=self.export_profit_bridge).pack(side='left')
         self.bridge_note=self.label(page,'')
         bottom=ttk.Frame(page);bottom.pack(side='bottom',fill='x')
-        self.label(bottom,'将全公司所需利润暂由养猪承担，其他业务贡献按0假设。需要继续核对分部抵消、仔猪/种猪、少数股东、税项、减值及成本是否已含管理财务费用，不能把价差直接叫作归母净利润。')
-        self.label(bottom,'12元成本和15倍PE是统一输入情景，不是实际成本或合理估值结论。以A股每股价格反推全公司利润，不按A股价格加总A/H实际市值。股本采用最新披露期末值，未披露变化另行核对。')
+        self.label(bottom,'假设利润全部来自养猪，其他业务贡献为零。单位价差仍受分部抵消、品种、少数股东、税项、减值和成本口径影响。')
+        self.label(bottom,'默认成本 12 元/公斤、PE 15 倍。按 2026-10-23 的 A 股价和披露期末股本反推利润，未分 A/H 市场计价。')
         self.bridge_figure,self.bridge_canvas=chart(page,260)
         self.calculate_profit_bridge()
 
@@ -247,12 +276,12 @@ class DeepResearchMixin:
         self.bridge_figure.clear();ax=self.bridge_figure.add_subplot()
         changes=[change-.2,change,change+.2] if change>-.8 else [change,(change+1)/2-1,0]
         values=[profit_requirement(p['price'],p['latest_share_count'],volume['annualized_kg_proxy'],pe,cost,v)['required_selling_price'] for v in changes]
-        ax.bar([f'基准量{v:+.0%}' for v in changes],values,color=['#bf8a6c','#2a7588','#77a18f'])
-        ax.axhline(cost,color='#a24c4c',linestyle='--',label='输入完全成本情景')
+        ax.bar([f'基准量{v:+.0%}' for v in changes],values,color=['#b5b1ba','#272729','#b5b1ba'],width=.56)
+        ax.axhline(cost,color='#a35b0e',linestyle='--',label='输入完全成本情景')
         for i,value in enumerate(values):ax.text(i,value,f'{value:.2f}',ha='center',va='bottom')
         ax.margins(y=.18)
-        ax.set_ylabel('所需商品猪售价 / 元kg');ax.legend(loc='lower left',fontsize=9);ax.grid(axis='y',alpha=.2)
-        self.bridge_figure.tight_layout();self.bridge_canvas.draw_idle()
+        ax.set_ylabel('所需商品猪售价（元/公斤）');ax.legend(loc='lower left',fontsize=9);ax.grid(axis='y',alpha=.2)
+        self.bridge_figure.set_layout_engine('tight', pad=.7);self.bridge_canvas.draw_idle()
 
     def export_profit_bridge(self):
         self.calculate_profit_bridge()
@@ -264,20 +293,20 @@ class DeepResearchMixin:
 
     def build_history_cycle(self):
         page=ttk.Frame(self.research_books['cycle'],padding=7)
-        self.research_books['cycle'].add(page,text='历史周期与当前差异')
+        self.research_books['cycle'].add(page,text='年度供给')
         self.label(page,'能繁母猪与猪肉产量的年度变化',True)
         bottom=ttk.Frame(page);bottom.pack(side='bottom',fill='x')
         text_panel(bottom,'2023年末母猪降至4,142万头，全年猪肉产量仍增至5,794万吨；2024年末母猪继续下降，全年肉量才转为下降。存栏是时点、出栏是期间流量，仔猪存量、生产效率和出栏重量都会改变传导。\n当前2026Q3母猪同比−10.7%，但1—9月猪肉产量仍同比＋3.2%。这支持继续跟踪供给收缩，尚不足以确认盈利拐点。\n跟踪顺序：母猪及仔猪供给 → 商品猪出栏和体重 → 同口径售价与饲料成本 → 公司经营现金流与净资产。需求、库存、进口和二次育肥尚未形成完整连续序列，未对猪价做单点预测。').configure(height=6)
         figure,canvas=chart(page,240);rows=self.deep['annual_capacity']
         first=figure.add_subplot(121);second=figure.add_subplot(122)
-        first.plot([r['year'] for r in rows],[r['sows'] for r in rows],marker='o',color='#2a7588');first.set_ylabel('年末能繁母猪 / 万头')
-        second.bar([r['year'] for r in rows],[r['pork_output'] for r in rows],color='#71978b');second.set_ylabel('全年猪肉产量 / 万吨')
+        first.plot([r['year'] for r in rows],[r['sows'] for r in rows],marker='o',color='#272729');first.set_ylabel('年末能繁母猪 / 万头')
+        second.bar([r['year'] for r in rows],[r['pork_output'] for r in rows],color='#887298');second.set_ylabel('全年猪肉产量 / 万吨')
         for ax in (first,second):ax.set_xticks([r['year'] for r in rows]);ax.grid(alpha=.2)
-        figure.tight_layout();canvas.draw_idle()
+        figure.set_layout_engine('tight', pad=.7);canvas.draw_idle()
 
     def build_earnings_quality(self):
         page=ttk.Frame(self.research_books['companies'],padding=7)
-        self.research_books['companies'].add(page,text='利润、减值与经营恢复')
+        self.research_books['companies'].add(page,text='利润与减值')
         self.label(page,'利润变化与资产减值',True)
         self.label(page,'2026Q2=半年累计−一季度累计，六家公司均使用原始报告核对。金额亿元。')
         view=table(page,[('公司',105),('Q1归母净利',120),('Q2归母净利',120),('H1资产减值损益',150),('H1剔除该项利润总额',180)],6)
@@ -288,7 +317,7 @@ class DeepResearchMixin:
 
     def build_supply_research(self):
         page=self.deep_frames['cycle']
-        self.label(page,'能繁母猪、效率与出栏重量的供给情景',True)
+        self.label(page,'能繁母猪、效率与出栏重量    ·    供给试算',True)
         self.label(page,'母猪同比下降已扩大，但效率与出栏重量会抵消部分影响。下表出栏、肉量同比为年初累计口径。')
         view=table(page,[('期间',110),('能繁/万头',130),('母猪同比',110),('出栏同比',110),('肉量同比',110),('公布日期',130)],4)
         for r in self.deep['capacity']:
@@ -298,7 +327,7 @@ class DeepResearchMixin:
         for label,var in [('每母猪产出提升%',self.efficiency),('出栏重量变化%',self.weight_change)]:
             ttk.Label(controls,text=label).pack(side='left',padx=4)
             ttk.Entry(controls,textvariable=var,width=6).pack(side='left')
-        ttk.Button(controls,text='拆分供给变化',command=self.calculate_supply).pack(side='left',padx=8)
+        ttk.Button(controls,text='试算供给变化',style='Accent.TButton',command=self.calculate_supply).pack(side='left',padx=8)
         self.supply_note=self.label(page,'')
         bottom=ttk.Frame(page);bottom.pack(side='bottom',fill='x')
         last=self.deep['feed_prices'][-1]
@@ -306,10 +335,10 @@ class DeepResearchMixin:
         self.supply_figure,self.supply_canvas=chart(page,150)
         ax=self.supply_figure.add_subplot()
         rows=self.deep['capacity'];x=list(range(len(rows)))
-        ax.plot(x,[r['sows'] for r in rows],marker='o',label='实际能繁母猪存栏')
-        ax.step(x,[r['target'] for r in rows],where='mid',linestyle='--',label='当期政策正常保有量')
+        ax.plot(x,[r['sows'] for r in rows],color='#272729',marker='o',label='实际能繁母猪存栏')
+        ax.step(x,[r['target'] for r in rows],where='mid',color='#ac6920',linestyle='--',label='当期政策正常保有量')
         ax.set_xticks(x,[r['period'] for r in rows]);ax.set_ylabel('万头');ax.legend(fontsize=8);ax.grid(alpha=.2)
-        self.supply_figure.tight_layout();self.supply_canvas.draw_idle()
+        self.supply_figure.set_layout_engine('tight', pad=.7);self.supply_canvas.draw_idle()
         self.calculate_supply()
 
     def calculate_supply(self):
@@ -317,30 +346,41 @@ class DeepResearchMixin:
             efficiency=float(self.efficiency.get())/100;weight=float(self.weight_change.get())/100
             result=supply_change(self.deep['capacity'][-1]['sow_yoy'],efficiency,weight)
             self.supply_result=result
-            self.supply_note.configure(text=f"母猪−10.7% × 效率{efficiency:+.1%} × 重量{weight:+.1%} → 简化肉量变化{result:+.1%}。这是传导情景，不是对未来出栏或猪价的预测；月份滞后及二次育肥另行观察。")
+            self.supply_note.configure(text=f"母猪同比 {self.deep['capacity'][-1]['sow_yoy']:+.1%}，效率 {efficiency:+.1%}，重量 {weight:+.1%}。按三项变化因子连乘，肉量变化 {result:+.1%}。未计传导滞后和二次育肥。")
         except ValueError:
             self.supply_result=None;self.supply_note.configure(text='请输入有限数值，变化率须大于−100%。')
 
     def build_funding_research(self):
         page=self.deep_frames['companies']
         self.label(page,'现金储备与12个月资金压力',True)
-        self.label(page,'本模型保留10月25日研究输入，统一为2026H1；扣除已核实受限资金，新五丰另扣募集资金用途限制。总览采用后续核实的可动用现金，天邦专用偿债资金的扣减见总览明细。金额亿元。')
+        self.label(page,'2026 年半年报，单位亿元。沿用 10 月 25 日模型，已扣受限款和新五丰专用资金，尚未扣除天邦专用偿债资金。')
         self.funding_table=table(page,[('公司',110),('可用现金代理',130),('短期到期义务代理',160),('现金覆盖',105),('经营现金−资本开支',175)],6)
         for r in self.deep['profiles']:
-            self.funding_table.insert('','end',values=(r['name'],f"{r['cash_available_proxy']/1e8:.2f}",f"{r['short_obligations_proxy']/1e8:.2f}",f"{r['cash_short_coverage']:.1%}",f"{(r['operating_cashflow']-r['capex_cash'])/1e8:.2f}"))
+            self.funding_table.insert('','end',iid=r['code'],values=(r['name'],f"{r['cash_available_proxy']/1e8:.2f}",f"{r['short_obligations_proxy']/1e8:.2f}",f"{r['cash_short_coverage']:.1%}",f"{(r['operating_cashflow']-r['capex_cash'])/1e8:.2f}"))
         bar=ttk.Frame(page);bar.pack(fill='x')
         self.funding_company=tk.StringVar(value=next(iter(self.deep_names)))
+        ttk.Label(bar,text='公司').pack(side='left',padx=(0,5))
         combo=ttk.Combobox(bar,textvariable=self.funding_company,values=list(self.deep_names),state='readonly',width=23);combo.pack(side='left');combo.bind('<<ComboboxSelected>>',self.calculate_funding)
         self.refinancing=tk.StringVar(value='50');self.burn_factor=tk.StringVar(value='1')
         for label,var in [('续作比例%',self.refinancing),('流出倍数',self.burn_factor)]:
             ttk.Label(bar,text=label).pack(side='left',padx=6);ttk.Entry(bar,textvariable=var,width=6).pack(side='left')
-        ttk.Button(bar,text='12个月压力测试',command=self.calculate_funding).pack(side='left',padx=6)
+        ttk.Button(bar,text='试算资金缺口',style='Accent.TButton',command=self.calculate_funding).pack(side='left',padx=6)
         self.funding_note=self.label(page,'')
+        self.funding_table.bind('<<TreeviewSelect>>', self.pick_funding_company)
         self.funding_detail=text_panel(page);self.funding_detail.configure(height=6)
         self.calculate_funding()
 
+    def pick_funding_company(self, _=None):
+        selected = self.funding_table.selection()
+        if selected and self.deep_names[self.funding_company.get()] != selected[0]:
+            self.funding_company.set(next(k for k, code in self.deep_names.items() if code == selected[0]))
+            self.calculate_funding()
+
     def calculate_funding(self,_=None):
         r=self.deep_profiles[self.deep_names[self.funding_company.get()]]
+        if self.funding_table.selection() != (r['code'],):
+            self.funding_table.selection_set(r['code'])
+            self.funding_table.focus(r['code'])
         try:
             result=funding_stress(r['cash_available_proxy'],r['short_obligations_proxy'],r['operating_cashflow'],r['capex_cash'],
                                   burn_factor=float(self.burn_factor.get()),refinancing=float(self.refinancing.get())/100)
@@ -356,9 +396,10 @@ class DeepResearchMixin:
 
     def build_recovery_research(self):
         page=self.deep_frames['valuation']
-        self.label(page,'现价隐含的长期ROE与净资产变化',True)
+        self.label(page,'长期 ROE 与净资产变化    ·    行情快照 2026-10-23',True)
         top=ttk.Frame(page);top.pack(fill='x')
         self.recovery_company=tk.StringVar(value=next(iter(self.deep_names)))
+        ttk.Label(top,text='公司').pack(side='left',padx=(0,5))
         combo=ttk.Combobox(top,textvariable=self.recovery_company,values=list(self.deep_names),state='readonly',width=23);combo.pack(side='left');combo.bind('<<ComboboxSelected>>',self.calculate_recovery)
         self.required_return=tk.StringVar(value='10');self.terminal_roe=tk.StringVar(value='15');self.recovery_payout=tk.StringVar(value='30');self.interim_roes=tk.StringVar(value='-10,0,10')
         for label,var in [('要求回报%',self.required_return),('终态ROE%',self.terminal_roe),('过渡分红%',self.recovery_payout)]:
@@ -369,7 +410,7 @@ class DeepResearchMixin:
         self.book_adjustment=tk.StringVar(value='0')
         ttk.Label(row,text='披露后权益变化%').pack(side='left')
         ttk.Entry(row,textvariable=self.book_adjustment,width=5).pack(side='left',padx=4)
-        ttk.Button(row,text='反算并检查',command=self.calculate_recovery).pack(side='left')
+        ttk.Button(row,text='反算并检查',style='Accent.TButton',command=self.calculate_recovery).pack(side='left')
         ttk.Button(row,text='导出情景模型',command=self.export_recovery).pack(side='left',padx=6)
         self.recovery_note=self.label(page,'')
         bottom=ttk.Frame(page);bottom.pack(side='bottom',fill='x')
@@ -391,21 +432,21 @@ class DeepResearchMixin:
         except ValueError as exc:
             self.recovery_result=None;self.recovery_note.configure(text=f'参数无效：{exc}');self.recovery_history.configure(text='');self.recovery_figure.clear();self.recovery_canvas.draw_idle();return
         self.recovery_result={'company':r['name'],'code':r['code'],'financial_period':r['latest_period'],'reported_bps':r['latest_bps'],'post_report_book_adjustment':adjustment,**result}
-        self.recovery_note.configure(text=f"{r['name']} · 现价{r['price']:.2f}元：上述等待路径下需终态ROE {result['required_terminal_roe']:.1%}；输入终态ROE {terminal:.1%}对应条件价值{result['conditional_value']:.2f}元。期末每股净资产{result['closing_book']:.2f}元。")
+        self.recovery_note.configure(text=f"{r['name']} · 快照收盘价{r['price']:.2f}元：上述等待路径下需终态ROE {result['required_terminal_roe']:.1%}；输入终态ROE {terminal:.1%}对应条件价值{result['conditional_value']:.2f}元。期末每股净资产{result['closing_book']:.2f}元。")
         recent=[x for x in r['historical_roe_proxy'] if int(x['year'])>=2022]
-        self.recovery_history.configure(text='历史ROE代理（归母净利÷期初末平均权益，含非经常项）：'+'；'.join(f"{x['year']}年{x['roe']:.1%}" for x in recent)+'。不直接取高点作为永久能力；需增发时重建每股模型。')
+        self.recovery_history.configure(text='历史 ROE（含非经常项，按期初末平均权益估算）    '+'；'.join(f"{x['year']}年{x['roe']:.1%}" for x in recent)+'。增发将改变每股估算。')
         self.recovery_figure.clear()
         ax=self.recovery_figure.add_subplot(121)
         years=[0]+[x['year'] for x in result['path']]
-        ax.plot(years,[starting_book]+[x['closing_book'] for x in result['path']],marker='o',color='#2a7588')
+        ax.plot(years,[starting_book]+[x['closing_book'] for x in result['path']],marker='o',color='#272729')
         ax.set_xlabel('未来年度（0为调整后起点）');ax.set_ylabel('每股归母净资产 / 元');ax.set_xticks(years);ax.grid(alpha=.2)
         heat=self.recovery_figure.add_subplot(122)
         values=[[recovery_value(starting_book,r['price'],k,roes,t,payout)['conditional_value'] for t in (.10,.15,.20)] for k in (.08,.10,.12)]
-        heat.imshow(values,cmap='Blues',aspect='auto');heat.set_xticks(range(3),['10%','15%','20%']);heat.set_yticks(range(3),['8%','10%','12%'])
+        heat.imshow(values,cmap='Purples',aspect='auto');heat.set_xticks(range(3),['10%','15%','20%']);heat.set_yticks(range(3),['8%','10%','12%'])
         heat.set_xlabel('终态ROE');heat.set_ylabel('要求回报');heat.set_title('条件价值/元，其他沿用输入',fontsize=9)
         for i in range(3):
-            for j in range(3):heat.text(j,i,f'{values[i][j]:.2f}',ha='center',va='center',color='black' if values[i][j]<max(map(max,values))*.75 else 'white')
-        self.recovery_figure.tight_layout();self.recovery_canvas.draw_idle()
+            for j in range(3):heat.text(j,i,f'{values[i][j]:.2f}',ha='center',va='center',color='black' if heat.images[0].norm(values[i][j]) < .63 else 'white')
+        self.recovery_figure.set_layout_engine('tight', pad=.7);self.recovery_canvas.draw_idle()
 
     def export_recovery(self):
         self.calculate_recovery()

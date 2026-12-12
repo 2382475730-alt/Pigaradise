@@ -1,6 +1,8 @@
-"""Integration tests of adapters, six companies, exports, and UI state isolation."""
+"""Integration tests of swine research, six companies, exports, and page state."""
 import json
 import time
+import tkinter as tk
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -8,7 +10,7 @@ import pytest
 
 from quant_workbench_app import LIBRARY
 from quant_workbench_app.desktop import Workbench
-from quant_workbench_app.paths import SETTINGS, read_json
+from quant_workbench_app.paths import read_json
 
 
 def pump(app, predicate=lambda: True, seconds=30):
@@ -35,94 +37,67 @@ def app(tmp_path_factory):
     ui.withdraw()
     failures = []
     ui.report_callback_exception = lambda exc, value, tb: failures.append(value)
-    pump(ui, lambda: "pork" in ui.panels)
+    pump(ui, lambda: ui.panel is not None)
     yield ui
     ui.close()
     patch.undo()
     assert not failures, failures
 
 
-def test_four_independent_modules_lazy_and_no_legacy_tabs(app):
-    assert list(app.buttons) == ["pork", "stocks", "enhancement", "small"]
-    assert set(app.panels) == {"pork"}
-    for key in app.buttons:
-        app.show_module(key)
-        pump(app)
-        assert key in app.panels
-        assert app.active == key
-        assert all(p.winfo_manager() == ("grid" if k == key else "") for k, p in app.panels.items())
+def test_motion_interrupt_reduce_and_destroy(app, monkeypatch):
+    from quant_workbench_app import motion
+
+    monkeypatch.setattr(motion, "system_motion", lambda: True)
+    window = tk.Toplevel(app)
+    widget = tk.Canvas(window)
+    widget.pack()
+    pump(app, widget.winfo_ismapped)
+    frames, completed = [], []
+    try:
+        motion.animate(widget, "value", frames.append, duration=2000, done=lambda: completed.append("old"))
+        assert frames[-1] < 1
+        replaced = widget._tweens["value"]
+        motion.animate(widget, "value", frames.append, duration=45, done=lambda: completed.append("new"))
+        assert replaced not in app.tk.call("after", "info")
+        pump(app, lambda: not widget._tweens)
+        assert completed == ["new"] and frames[-1] == 1
+        window.motion_enabled = False
+        frames.clear()
+        motion.animate(widget, "value", frames.append)
+        assert frames == [1] and not widget._tweens
+        window.motion_enabled = True
+        motion.animate(widget, "value", frames.append, duration=2000)
+        pending = widget._tweens["value"]
+    finally:
+        window.destroy()
+    assert pending not in app.tk.call("after", "info")
 
 
-@pytest.mark.parametrize("code", list(SETTINGS["companies"]))
-def test_six_stock_cases_match_saved_ledgers(app, code):
-    app.show_module("stocks")
-    panel = app.panels["stocks"]
-    panel.company.set(next(label for label, c in panel.names.items() if c == code))
-    panel.refresh()
-    assert panel.symbol.get() == code
-    assert len(panel.metrics.get_children()) == 3
-    displayed = panel.facts.get('1.0', 'end-1c')
-    assert panel.facts.tag_ranges('report_h1')
-    source = (LIBRARY / f'artifacts/company/{code}/summary.md').read_text(encoding='utf8')
-    for line in source.splitlines():
-        if line.startswith('|') and not line.startswith('|---'):
-            assert all(cell.strip() in displayed for cell in line.strip('|').split('|'))
-    curves = panel.stock_fig.axes[0].get_lines()
-    assert len(curves) == 3
-    rows = [r for r in panel.rows if r["symbol"] == code and r["scenario"] == "base"
-            and r["strategy"] in {"trend_200", "buy_hold", "trend_200_risk"}]
-    for row in rows:
-        from quant_workbench.desktop import LABELS
-        line = next(line for line in curves if line.get_label() == LABELS[row["strategy"]])
-        assert float(line.get_ydata()[-1]) - 1 == pytest.approx(row["total_return"])
-    assert "不随历史回测区间改变" in panel.facts.get("1.0", "end")
+def test_startup_mascot_and_motion_preference(tmp_path, monkeypatch):
+    from quant_workbench_app import startup
 
-
-def test_stock_period_changes_chart_and_account_together(app):
-    panel = app.panels["stocks"]
-    for display, phase in [("2022—2024 验证", "validation"), ("2017—2021 开发", "development")]:
-        panel.period.set(display)
-        panel.refresh()
-        assert panel.phase.get() == phase
-        assert panel.summary["end"] in panel.account.cget("text").replace("-", "") or (
-            pd.Timestamp(panel.summary["end"]).strftime("%Y-%m-%d") in panel.account.cget("text"))
-
-
-def test_enhancement_versions_and_period_consistency(app):
-    app.show_module("enhancement")
-    p = app.panels["enhancement"]
-    assert len(p.comparison.get_children()) == 4
-    p.show_history.set(True)
-    p.filter_versions()
-    assert len(p.comparison.get_children()) == len(p.phase_data["rows"])
-    p.show_history.set(False)
-    p.filter_versions()
-    p.strategy.set("防御备选")
-    pump(app)
-    assert p.comparison.selection() == ("defensive_constrained",)
-    assert p.view == p.phase_data["holdings"]["defensive_constrained"]
-    p.period.set("2022—2024 回溯")
-    p.load("validation")
-    pump(app)
-    assert p.phase_data["end"] in p.note.cget("text")
-    assert len(p.comparison.get_children()) == 4
-
-
-def test_small_capital_summary_uses_exact_saved_wealth(app):
-    app.show_module("small")
-    p = app.panels["small"]
-    p.phase.set("2022—2024")
-    p.draw()
-    rows = [r for r in p.data["main_results"] if r["phase"] == "validation" and r["strategy"] != "legacy"]
-    assert len(p.summary_table.get_children()) == 4
-    assert len(p.figure.axes[0].get_lines()) == 4
-    for line, row in zip(p.figure.axes[0].get_lines(), rows, strict=True):
-        assert float(line.get_ydata()[-1]) - 1 == pytest.approx(row["total_return"])
+    path = tmp_path / "state.json"
+    path.write_text('{"motion": false}', encoding="utf-8")
+    ui = Workbench(state_path=path, show_startup=True)
+    failures = []
+    ui.report_callback_exception = lambda exc, value, tb: failures.append(value)
+    try:
+        assert ui.splash is not None and ui.splash._timer is None
+        assert len(startup._FRAME_ENDS_MS) == 96
+        monkeypatch.setattr(startup, "system_motion", lambda: True)
+        ui.motion_enabled = True
+        ui.splash.play()
+        assert ui.splash._timer
+        pump(ui, lambda: failures or (ui.panel is not None and ui.winfo_ismapped()))
+        assert not failures and ui.splash is None
+        assert len(ui.panel.pages.tabs()) == 4
+    finally:
+        ui.close()
+    assert read_json(path)["motion"] is True
 
 
 def test_pork_background_replay_and_export_stay_outside_library(app):
-    app.show_module("pork")
-    replay = app.panels["pork"]
+    replay = app.panel
     assert replay.model.entry_dates[0] == pd.Timestamp('2026-06-01')
     replay.date.set('2026-10-23')
     replay.horizon.set('共同终点')
@@ -147,32 +122,68 @@ def test_pork_background_replay_and_export_stay_outside_library(app):
     assert replay.capital_result['cash'] >= 0
 
 
-def test_state_isolated_and_reopened_without_starting_all_modules(app, tmp_path):
-    app.show_module("stocks")
-    panel = app.panels["stocks"]
-    panel.pages.select(1)
-    app.save()
-    saved = json.loads(Path(app.state_path).read_text(encoding="utf-8"))
-    assert saved["active"] == "stocks"
-    restored = Workbench(state_path=app.state_path)
+@pytest.mark.parametrize("previous_module", ["stocks", "enhancement", "small"])
+def test_old_module_state_opens_swine_and_preserves_preferences(app, tmp_path, previous_module):
+    state_path = tmp_path / "state.json"
+    swine_state = app.panel.state()
+    swine_state.update(tab=2)
+    retired = {"period": "legacy"}
+    state_path.write_text(json.dumps({
+        "active": previous_module,
+        "panels": {"pork": swine_state, previous_module: retired},
+    }), encoding="utf-8")
+    restored = Workbench(state_path=state_path)
     restored.withdraw()
     restored.report_callback_exception = lambda exc, value, tb: pytest.fail(str(value))
     try:
-        pump(restored, lambda: "stocks" in restored.panels)
-        assert set(restored.panels) == {"stocks"}
-        assert restored.panels["stocks"].company.get() == panel.company.get()
-        assert restored.panels["stocks"].period.get() == panel.period.get()
-        assert restored.panels["stocks"].pages.index(restored.panels["stocks"].pages.select()) == 1
+        pump(restored, lambda: restored.panel is not None)
+        assert restored.container.winfo_children() == [restored.panel]
+        assert restored.panel.pages.select() == str(restored.panel.frames["companies"])
     finally:
         restored.close()
+    saved = read_json(state_path)
+    assert saved["active"] == "pork"
+    assert saved["panels"][previous_module] == retired
+
+
+def test_close_cancels_pending_child_draws_without_affecting_other_windows(app, tmp_path):
+    restored = Workbench(state_path=tmp_path / "state.json")
+    restored.withdraw()
+    child = tk.Frame(restored)
+    pending = child.after_idle(lambda: None)
+    original = app.after_idle(lambda: None)
+    try:
+        restored.destroy()
+        assert pending not in restored.tk.splitlist(restored.tk.call("after", "info"))
+        assert original in app.tk.splitlist(app.tk.call("after", "info"))
+    finally:
+        app.after_cancel(original)
+
+
+def test_closing_detail_before_first_draw_releases_idle_jobs(app):
+    from quant_workbench_app.ui_presentation import responsive_controls
+    from quant_workbench_app.widgets import chart
+
+    window = tk.Toplevel(app)
+    controls = tk.Frame(window)
+    controls.pack(fill='x')
+    tk.Button(controls, text='详情').pack(side='left')
+    plot = tk.Frame(window)
+    plot.pack()
+    previous = set(app.tk.splitlist(app.tk.call('after', 'info')))
+    chart(plot)  # styling schedules the initial draw
+    responsive_controls(controls)
+    scheduled = set(app.tk.splitlist(app.tk.call('after', 'info'))) - previous
+    window.destroy()
+    assert len(scheduled) >= 2
+    assert not scheduled.intersection(app.tk.splitlist(app.tk.call('after', 'info')))
 
 
 def test_current_report_and_cost_report_use_correct_period(app, monkeypatch):
     from quant_workbench_app import pork
     opened=[]
     monkeypatch.setattr(pork.os,'startfile',lambda path:opened.append(Path(path)))
-    app.show_module('pork')
-    panel=app.panels['pork']
+    panel=app.panel
     panel.company_table.selection_set('002124.SZ')
     panel.open_company_document()
     panel.open_company_document(half_year=True)
@@ -184,7 +195,7 @@ def test_current_report_and_cost_report_use_correct_period(app, monkeypatch):
 
 
 def test_swine_valuation_company_switch_and_bad_scenario(app):
-    panel=app.panels['pork']
+    panel=app.panel
     for label,code in panel.valuation_names.items():
         panel.valuation_company.set(label)
         panel.draw_valuation()
@@ -198,7 +209,7 @@ def test_swine_valuation_company_switch_and_bad_scenario(app):
 
 
 def test_swine_core_filter_keeps_candidate_boundaries_separate(app):
-    panel=app.panels['pork']
+    panel=app.panel
     panel.company_scope.set('核心生猪公司')
     panel.filter_companies()
     assert len(panel.company_table.get_children())==6
@@ -221,7 +232,7 @@ def test_library_root_is_relocated_and_computation_seal_survives():
 
 
 def test_deep_six_company_switch_inputs_and_export_clear_invalid_state(app):
-    p=app.panels['pork']
+    p=app.panel
     for label,code in p.deep_names.items():
         p.recovery_company.set(label);p.funding_company.set(label)
         p.calculate_recovery();p.calculate_funding()
@@ -250,7 +261,7 @@ def test_deep_six_company_switch_inputs_and_export_clear_invalid_state(app):
 
 def test_overview_links_selected_company_and_actual_cost_source(app,monkeypatch):
     from quant_workbench_app import pork
-    p=app.panels['pork'];opened=[]
+    p=app.panel;opened=[]
     monkeypatch.setattr(pork.os,'startfile',lambda path:opened.append(Path(path)))
     assert len(p.overview_table.get_children())==6
     p.overview_table.selection_set('001201.SZ');p.overview_navigate('funding')
@@ -265,7 +276,7 @@ def test_overview_links_selected_company_and_actual_cost_source(app,monkeypatch)
 def test_official_overview_company_provenance_and_export(app,monkeypatch):
     from quant_workbench_app import swine_overview
     import csv
-    p=app.panels['pork'];opened=[]
+    p=app.panel;opened=[]
     monkeypatch.setattr(swine_overview,'RUNTIME',app.test_output_root)
     monkeypatch.setattr(swine_overview.os,'startfile',lambda path:opened.append(Path(path)))
     assert app.title()=='猪逻辑公园'
@@ -314,7 +325,7 @@ def test_official_overview_company_provenance_and_export(app,monkeypatch):
 
 @pytest.mark.parametrize('version',['swine_v2','swine_v3'])
 def test_swine_deep_state_survives_restart(app,tmp_path,version):
-    p=app.panels['pork'];p.required_return.set('12');p.interim_roes.set('-15,-5,10,15')
+    p=app.panel;p.required_return.set('12');p.interim_roes.set('-15,-5,10,15')
     p.bridge_pe.set('20');p.bridge_volume.set('10')
     p.research_books['companies'].select(2);p.pages.select(p.frames['companies'])
     state={'active':'pork','panels':{'pork':p.state()}}
@@ -322,8 +333,8 @@ def test_swine_deep_state_survives_restart(app,tmp_path,version):
     file=tmp_path/'deep_state.json';file.write_text(json.dumps(state,ensure_ascii=False),encoding='utf8')
     restored=Workbench(state_path=file);restored.withdraw()
     try:
-        pump(restored,lambda:'pork' in restored.panels)
-        q=restored.panels['pork']
+        pump(restored,lambda: restored.panel is not None)
+        q=restored.panel
         assert q.required_return.get()=='12' and len(q.recovery_result['path'])==4
         assert q.bridge_result['normal_pe']==20 and q.bridge_result['volume_change']==.1
         assert q.research_books['companies'].index(q.research_books['companies'].select())==2
@@ -335,7 +346,7 @@ def test_swine_deep_state_survives_restart(app,tmp_path,version):
 
 
 def test_profit_bridge_three_companies_state_and_export(app):
-    p=app.panels['pork']
+    p=app.panel
     assert len(p.bridge_names)==3
     for name,code in p.bridge_names.items():
         p.bridge_company.set(name);p.calculate_profit_bridge()
@@ -353,7 +364,7 @@ def test_profit_bridge_three_companies_state_and_export(app):
 
 
 def test_capital_basis_preserves_policy_targets_across_amounts(app):
-    p=app.panels['pork'];p.capital_basis.set('跨周期规则最新目标')
+    p=app.panel;p.capital_basis.set('跨周期规则最新目标')
     p.capital.set('10000');p.calculate_capital();small=p.capital_result
     p.capital.set('1000000');p.calculate_capital();large=p.capital_result
     assert [r['target_weight'] for r in small['rows']]==[r['target_weight'] for r in large['rows']]
@@ -365,7 +376,7 @@ def test_capital_basis_preserves_policy_targets_across_amounts(app):
 
 
 def test_current_tier_weights_link_capital_export_and_clear_bad_inputs(app):
-    p=app.panels['pork'];p.capital_basis.set('当前分档条件草案')
+    p=app.panel;p.capital_basis.set('当前分档条件草案')
     p.allocation_roe.set('25');p.calculate_allocation()
     p.capital.set('10000');p.calculate_capital();small=p.capital_result
     p.capital.set('10000000');p.calculate_capital();large=p.capital_result
@@ -383,7 +394,7 @@ def test_current_tier_weights_link_capital_export_and_clear_bad_inputs(app):
 
 
 def test_source_search_and_price_periods_are_readable_evidence(app):
-    p=app.panels['pork'];sources=p.open_source_catalog()
+    p=app.panel;sources=p.open_source_catalog()
     try:
         total=len(sources.source_view.get_children())
         sources.source_query.set('002714')
@@ -401,42 +412,216 @@ def test_source_search_and_price_periods_are_readable_evidence(app):
     finally:prices.destroy()
 
 
-def test_report_buttons_open_reviewed_reading_copies(app, monkeypatch):
+def test_report_buttons_open_reviewed_swine_report(app, monkeypatch):
     captured = []
-    monkeypatch.setattr(app, 'document', lambda title, content, **_: captured.append((title, content)))
-    for key, relative, expected in [
-        ('pork', None, '# 生猪养殖研究：供给、公司现金与跨周期估值'),
-        ('enhancement', 'reports/enhancement_v1/report.md', '# 指数增强研究：约束执行与超额收益检验'),
-        ('small', 'reports/small_capital_v1/report.md', '# 10万元小资金组合：执行成本、风险与服务费影响'),
-    ]:
-        app.show_module(key)
-        panel = app.panels[key]
-        if relative:
-            panel.open_text(relative, '研究报告')
-        else:
-            panel.open_deep_report()
-            panel.open_research_note()
-        assert captured[-1][1].startswith(expected)
+    monkeypatch.setattr(app, "document", lambda title, content, **_: captured.append(content))
+    app.open_reports()
+    app.panel.open_deep_report()
+    app.panel.open_research_note()
+    assert len(captured) == 3
+    assert all(text.startswith("# 生猪养殖研究：供给、公司现金与跨周期估值") for text in captured)
 
 
-def test_cell_colors_remain_correct_after_selection_and_scrolling(app):
-    from quant_workbench_app.ui_presentation import UP_COLOR, DOWN_COLOR
-    app.deiconify();app.geometry('1100x700')
-    app.show_module('small')
-    panel=app.panels['small'];panel.phase.set('2025—2026-10-23');panel.draw();panel.pages.select(0);pump(app)
-    tree=panel.summary_table
-    row=tree.get_children()[0]
-    tree.selection_set(row);pump(app)
-    painter=tree._cell_colors
-    up=painter.cells[(row, '1')];down=painter.cells[(row, '2')]
-    assert up.itemcget(up.find_all()[0], 'fill') == UP_COLOR
-    assert down.itemcget(down.find_all()[0], 'fill') == DOWN_COLOR
-    tree.selection_remove(row)
-    up.event_generate('<ButtonPress-1>',x=10,y=10)
-    up.event_generate('<ButtonRelease-1>',x=10,y=10)
+def test_swine_presentation_has_only_four_main_pages(app):
+    p = app.panel
+    assert [p.pages.tab(t, 'text') for t in p.pages.tabs()] == ['研究总览', '行业周期', '公司经营', '估值观察']
+    p.pages.select(p.frames['valuation'])
+    if p.valuation_display_details:
+        p.toggle_valuation_details()
+    for label, code in p.valuation_names.items():
+        p.valuation_company.set(label)
+        p.draw_valuation()
+        app.update()
+        assert p.by_code[code]['name'] in p.valuation_display_date.cget('text')
+        quote_day = datetime.strptime(p.by_code[code]['quote_date'], '%Y%m%d').date().isoformat()
+        assert quote_day in p.valuation_display_date.cget('text')
+        assert len(p.valuation_display_figure.axes) == 2
+        assert p.valuation_display_values[0].cget('text') == f"{p.by_code[code]['pb']:.2f}倍"
+    p.toggle_valuation_details()
+    app.update()
+    assert p.research_books['valuation'].winfo_manager() == 'pack'
+    assert not p.valuation_display.winfo_manager()
+    p.toggle_valuation_details()
+    app.update()
+    assert not p.research_books['valuation'].winfo_manager()
+    assert p.valuation_display.winfo_manager() == 'pack'
+
+
+def test_market_board_selection_scenario_and_export(app, monkeypatch):
+    import csv
+    from quant_workbench_app import swine_overview
+    from quant_workbench_app.swine_market_quotes import legacy_snapshot
+
+    monkeypatch.setattr(swine_overview, 'RUNTIME', app.test_output_root)
+    panel, board = app.panel, app.panel.market_board
+    original = panel.overview_market_snapshot
+    legacy = legacy_snapshot()
+    assert legacy and len(legacy['quotes']) == 2
+    try:
+        panel.overview_market_snapshot = None
+        board.set_snapshot(None)
+        assert not board.price.get() and board.detail_button.instate(['disabled'])
+        assert all(board.scenario_table.set(code, 'gap') == '—' for code in panel.overview_profiles)
+        panel.update_overview_market(legacy, '本地快照')
+        board.restore({'product': 'corn', 'comparison': 'month_change'})
+        assert board.key == 'hog' and len(board.ordered) == 31
+        assert board.choices['corn'].instate(['disabled'])
+        board.open_quotes()
+        assert board.sort_order == ('month', True)
+        assert board.detail.get_children()[0] == board.ordered[0][0]
+        board.detail.selection_set('广东')
+        board.use_selected_quote()
+        assert board.price.get() == f"{legacy['quotes']['hog']['prices']['广东']['price']:.2f}"
+        assert board.price_basis() == '广东猪价'
+        saved = board.state()
+        board.price.set('12.50')
+        assert board.scenario_table.set('002714.SZ', 'gap') == '＞+1.00'
+        assert board.scenario_table.set('600975.SH', 'gap') == '—'
+        assert board.scenario_table.set('603477.SH', 'gap') == '≥+0.10'
+        manual = board.state()
+        board.restore(saved)
+        assert board.scenario_region == '广东'
+        board.restore(manual)
+        panel.update_overview_market(legacy, '本地快照')
+        assert board.price.get() == '12.50' and board.custom
+        panel.update_overview_market(None, '报价网站访问失败')
+        assert '访问失败' in board.warning['text'] and panel.overview_market_snapshot == legacy
+        folder = panel.export_overview()
+        with (folder/'cost_scenario.csv').open(encoding='utf-8-sig', newline='') as stream:
+            costs = list(csv.reader(stream))
+        assert len(costs) == 7 and costs[1][-1] == '＞+1.00'
+        with (folder/'provincial_quotes.csv').open(encoding='utf-8-sig', newline='') as stream:
+            quotes = list(csv.reader(stream))
+        assert len(quotes) == 63 and all(row[0] == legacy['date'] for row in quotes[1:])
+        assert read_json(folder/'market_snapshot.json') == legacy
+        board.price.set('nan')
+        assert all(board.scenario_table.set(code, 'gap') == '—' for code in panel.overview_profiles)
+        assert not board.state()['scenario']
+        board.restore({'product': ['invalid']})
+        assert board.key == 'hog'
+    finally:
+        panel.overview_export_note.pack_forget()
+        board.reset_price()
+        board.field.set('day_change')
+        panel.update_overview_market(original, '本地快照')
+
+
+def test_reopen_saved_research_choices(app, tmp_path):
+    state = app.panel.state()
+    state.update(operations={'scope': '核心生猪公司', 'code': '002124.SZ'},
+                 market={'product': 'pork', 'comparison': 'month_change', 'scenario': '13.14'},
+                 cycle={'mode': 'volume_10k', 'period': '2026-06'})
+    state['research_tabs'].update(companies=3)
+    path = tmp_path / 'state.json'
+    path.write_text(json.dumps({'panels': {'pork': state}}), encoding='utf8')
+    restored = Workbench(state_path=path)
+    restored.withdraw()
+    restored.report_callback_exception = lambda exc, value, tb: pytest.fail(str(value))
+    try:
+        pump(restored, lambda: restored.panel is not None)
+        p = restored.panel
+        assert p.cycle_state() == state['cycle']
+        assert p.company_state() == state['operations']
+        assert p.market_board.price.get() == '13.14'
+        assert p.market_board.key == 'pork'
+        assert p.market_board.field.get() == 'month_change'
+        assert p.research_books['companies'].index('current') == 0
+    finally:
+        restored.close()
+
+
+def test_navigation_buttons_track_selected_page(app):
+    tabs = app.navigation.winfo_children()
+    assert [b.cget('text') for b in tabs] == ['研究总览', '行业周期', '公司经营', '估值观察']
+    for index in (2, 3, 1, 0):
+        tabs[index].invoke()
+        app.update()
+        assert app.panel.pages.index('current') == index
+        assert [i for i, b in enumerate(tabs) if b.instate(['selected'])] == [index]
+
+
+def test_focus_disclosures_are_exclusive_and_keep_selection(app):
+    panel = app.panel
+    panel.show_extra(None)
+    assert not panel.weekly_board.winfo_manager()
+    assert not panel.overview_company_section.winfo_manager()
+    picked = panel.market_board.scenario_table.selection()
+    panel.show_extra('industry')
     pump(app)
-    assert row in tree.selection()
-    tree.xview_moveto(1);pump(app)
-    tree.xview_moveto(0);pump(app)
-    assert painter.cells[(row, '1')].winfo_ismapped()
-    assert painter.cells[(row, '2')].itemcget(painter.cells[(row,'2')].find_all()[0], 'fill') == DOWN_COLOR
+    assert panel.weekly_board.winfo_manager() == 'pack'
+    panel.show_extra('financial')
+    pump(app)
+    assert panel.overview_company_section.winfo_manager() == 'pack'
+    assert not panel.weekly_board.winfo_manager()
+    panel.show_extra('financial')
+    assert not panel.overview_company_section.winfo_manager()
+    assert picked == panel.market_board.scenario_table.selection()
+
+
+def test_running_app_rechecks_quotes_and_keeps_manual_scenario(app, monkeypatch):
+    from copy import deepcopy
+
+    from quant_workbench_app import live_data, swine_market_quotes
+
+    panel, live = app.panel, app.live
+    board = panel.market_board
+    original = panel.overview_market_snapshot
+    saved = board.state()
+    quotes = live.data.copy()
+    statuses = live.status.copy()
+    selected = panel.valuation_company.get()
+    code = panel.valuation_names[selected]
+    calls = []
+    samples = []
+
+    def stock(*, force):
+        calls.append(force)
+        value = 20 + min(2, len(calls))
+        return {'quotes': {code: {'price': value, 'change_pct': .2, 'as_of': '2026-12-11 15:00:00'}}}, '已核对'
+
+    def daily():
+        samples.append(len(samples) + 1)
+        copy = deepcopy(original)
+        for row in copy['quotes']['hog']['prices'].values():
+            row['price'] = 10.0 + min(2, len(samples))
+        return copy, '已核对'
+
+    monkeypatch.setattr(live_data.equities, 'refresh_equities', stock)
+    monkeypatch.setattr(swine_market_quotes, 'refresh_market', daily)
+    monkeypatch.setattr(swine_market_quotes, 'INTERVAL_MS', 150)
+    monkeypatch.setitem(live_data.FREQUENCIES, 'equities', 150)
+    app.track_market = True
+    try:
+        board.select_product('hog')
+        board.price.set('13.14')
+        app.check_market()
+        live.check('equities')
+        pump(app, lambda: panel.equity_quote.cget('text').startswith('股价  22.00')
+             and board.products['hog']['price'] == 12.0, seconds=8)
+        assert len(calls) >= 2 and not any(calls) and len(samples) >= 2
+        assert board.price.get() == '13.14' and board.custom
+        board.reset_price()
+        assert board.price.get() == '12.00'
+    finally:
+        app.track_market = False
+        if app.market_timer:
+            app.after_cancel(app.market_timer)
+            app.market_timer = None
+        if 'equities' in live.jobs:
+            app.after_cancel(live.jobs.pop('equities'))
+        pump(app, lambda: not live.busy and not app.market_busy)
+        live.data = quotes
+        live.status = statuses
+        live.publish('equities')
+        panel.update_overview_market(original, '本地快照')
+        board.restore(saved)
+
+
+def test_display_type_and_dimensions(app):
+    from quant_workbench_app.display import font_families, px
+
+    assert font_families({'SF Pro SC', 'PingFang SC', 'SF Pro Text'}) == ('SF Pro SC', 'SF Pro Text')
+    assert font_families({'Noto Sans SC', 'PingFang SC', 'SF Pro Display'}) == ('PingFang SC', 'SF Pro Display')
+    assert font_families({'Noto Sans SC'}) == ('Noto Sans SC', 'Segoe UI')
+    assert px(96) == app.display_dpi
+    assert float(app.tk.call('tk', 'scaling')) == pytest.approx(app.display_dpi / 72, abs=.02)

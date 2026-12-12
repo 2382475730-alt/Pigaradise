@@ -4,7 +4,9 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
 
-NOTE_COLOR = '#465a6d'
+from .display import FONT, px
+
+NOTE_COLOR = '#59595e'
 UP_COLOR = '#b02a37'
 DOWN_COLOR = '#187345'
 WARNING_COLOR = '#885713'
@@ -70,8 +72,8 @@ class NoteLabel(tk.Text):
         self._sizing = False
         super().__init__(parent, width=1, height=1, wrap='word', borderwidth=0,
                          highlightthickness=0, relief='flat', padx=0, pady=0,
-                         bg='#f4f6f9', fg=NOTE_COLOR, cursor='arrow', takefocus=False,
-                         font=('Microsoft YaHei', 12 if heading else 10, 'bold' if heading else 'normal'), **kwargs)
+                         bg='#f5f5f7', fg=NOTE_COLOR, cursor='arrow', takefocus=False,
+                         font=(FONT, 12 if heading else 10, 'bold' if heading else 'normal'), **kwargs)
         self.bind('<Configure>', self._schedule_size)
         self.configure(text=text)
 
@@ -180,7 +182,7 @@ class CellColors:
         style = ttk.Style(tree)
         selected = set(tree.selection())
         style_name = tree.cget('style') or 'Treeview'
-        font = style.lookup(style_name, 'font') or ('Microsoft YaHei', 10)
+        font = style.lookup(style_name, 'font') or (FONT, 10)
         columns = list(tree['columns'])
         for iid in tree.get_children():
             values = tree.item(iid, 'values')
@@ -226,9 +228,9 @@ class CellColors:
 def style_tree(tree):
     if not hasattr(tree, '_cell_colors'):
         # Increase heading width before values are inserted; wide tables remain scrollable.
-        font = tkfont.Font(font=('Microsoft YaHei', 10, 'bold'))
+        font = tkfont.Font(font=(FONT, 10, 'bold'))
         for column in tree['columns']:
-            width = max(int(tree.column(column, 'minwidth')), font.measure(tree.heading(column, 'text')) + 22)
+            width = max(int(tree.column(column, 'minwidth')), font.measure(tree.heading(column, 'text')) + px(16))
             tree.column(column, minwidth=width, width=max(width, int(tree.column(column, 'width'))))
         tree._cell_colors = CellColors(tree)
     tree._cell_colors.schedule()
@@ -245,6 +247,23 @@ def style_figure(figure):
                     text.set_color(NOTE_COLOR)
             return original(*args, **kwargs)
         canvas.draw = draw
+        if hasattr(canvas, 'get_tk_widget') and canvas.get_tk_widget().winfo_toplevel() is canvas.get_tk_widget()._root():
+            widget = canvas.get_tk_widget()
+            idle_draw = canvas.draw_idle
+            pending = False
+
+            def visible_draw():
+                nonlocal pending
+                pending = not widget.winfo_ismapped()
+                if not pending:
+                    idle_draw()
+
+            def on_map(_):
+                if pending:
+                    visible_draw()
+
+            widget.bind('<Map>', on_map, add='+')
+            canvas.draw_idle = visible_draw
         canvas._readable_axes = True
         canvas.draw_idle()
 
@@ -259,10 +278,11 @@ def responsive_controls(frame):
         return
     frame._responsive_controls = True
     options = {w: {k: v for k, v in w.pack_info().items() if k != 'in'} for w in children}
-    pending = [False]
+    pending = None
     flowing = [False]
     def arrange():
-        pending[0] = False
+        nonlocal pending
+        pending = None
         if not frame.winfo_exists(): return
         width = frame.winfo_width()
         if width < 50: return
@@ -286,8 +306,13 @@ def responsive_controls(frame):
                 w.configure(wraplength=max(100, width-12))
             col += 1; used += size
     def schedule(event=None):
-        if not pending[0]:
-            pending[0] = True; frame.after_idle(arrange)
+        nonlocal pending
+        if pending is None:
+            pending = frame.after_idle(arrange)
+    def cancel(event):
+        if event.widget is frame and pending is not None:
+            frame.after_cancel(pending)
+    frame.bind('<Destroy>', cancel, add='+')
     frame.bind('<Configure>', schedule, add='+')
     schedule()
 
@@ -296,6 +321,11 @@ def style_panel(panel):
     from matplotlib.figure import Figure
     def visit(widget):
         if isinstance(widget, (ttk.Frame, tk.Frame)): responsive_controls(widget)
+        if isinstance(widget, (ttk.Button, ttk.Radiobutton)) and isinstance(widget.master, tk.Frame):
+            name = widget.cget('style') or widget.winfo_class()
+            if name in ('TButton', 'Quiet.TButton', 'Accent.TButton', 'Segment.TRadiobutton') and (
+                    str(widget.master['bg']).lower() in ('white', '#ffffff')):
+                widget.configure(style='Card.' + name)
         if isinstance(widget, ttk.Treeview): style_tree(widget)
         if isinstance(widget, ttk.Label) and not getattr(widget, '_readable_wrap', False):
             widget._readable_wrap = True

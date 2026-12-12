@@ -10,8 +10,10 @@ import sys
 from urllib.parse import urljoin
 
 PROJECT = Path(__file__).resolve().parents[1]
-ROOT = PROJECT / 'runtime/editorial_20261031'
-OUT = PROJECT / 'runtime/verification_artifacts/reading_reports'
+sys.path.insert(0, str(PROJECT / 'src'))
+from quant_workbench_app.reading import READING_ROOT as ROOT
+
+OUT = PROJECT / 'runtime/verification_artifacts/swine_reading_reports'
 OUT.mkdir(parents=True, exist_ok=True)
 
 if '--isolated' not in sys.argv:
@@ -34,14 +36,9 @@ if '--isolated' not in sys.argv:
         user.CloseDesktop(handle)
 
 browser = Path('C:/Program Files/Google/Chrome/Application/chrome.exe')
-reports = {
-    'swine': 'app/runtime/research/swine_deep_20261025/report/research.html',
-    'stocks': 'library/reports/量化研究报告.html',
-    'enhancement': 'library/reports/enhancement_v1/report.html',
-    'small': 'library/reports/small_capital_v1/report.html',
-    'company': 'library/artifacts/company/000333.SZ/summary.html',
-    'index': 'index.html',
-}
+manifest = json.loads((ROOT / 'manifest.json').read_text(encoding='utf8'))
+reports = {Path(row['html']).parent.name: row['html'] for row in manifest['documents']}
+reports['index'] = 'index.html'
 records = []
 common = [str(browser), '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
           '--disable-background-networking', '--disable-extensions', '--hide-scrollbars',
@@ -55,7 +52,6 @@ for name, relative in reports.items():
     records.append({'name': name, 'image': str(target), 'html': relative})
 # Check every report's images and layout in the browser, including content below the fold.
 checks = []
-manifest = json.loads((ROOT / 'manifest.json').read_text(encoding='utf8'))
 for index, row in enumerate(manifest['documents']):
     source = ROOT / row['html']
     qa = OUT / f'layout_{index}.html'
