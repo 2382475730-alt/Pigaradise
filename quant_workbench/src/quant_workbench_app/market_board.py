@@ -4,7 +4,7 @@ import webbrowser
 from tkinter import ttk
 
 from .display import geometry, px
-from .market_comparison import compare_market, difference, ordered_changes, price_input
+from .market_comparison import compare_market, difference, latest_sale, ordered_changes, price_input
 from .market_header import QuoteHeader
 from .motion import animate, cancel, enabled
 from .swine_market_quotes import SERIES
@@ -39,7 +39,9 @@ class MarketBoard(tk.Frame):
         self.products = {}
         self.key = 'hog'
         self.field = tk.StringVar(self, 'day_change')
+        self.by_company = True
         self.custom = False
+        self._setting_price = False
         self.scenario_region = None
         self.price = tk.StringVar(self)
         self.detail_window = None
@@ -138,17 +140,23 @@ class MarketBoard(tk.Frame):
     def build_scenario(self, parent):
         top = tk.Frame(parent, bg=WHITE)
         top.pack(fill='x', pady=px((0, 9)))
-        label(top, '生猪成本试算', 13, bold=True).pack(side='left')
-        self.reset_button = ttk.Button(top, text='用均价', command=self.reset_price, style='Quiet.TButton')
+        self.scenario_title = label(top, '猪企售价与成本', 13, bold=True)
+        self.scenario_title.pack(side='left')
+        self.mode_button = ttk.Button(top, text='统一试算', command=self.reset_price, style='Quiet.TButton')
+        self.mode_button.pack(side='right')
+        self.inputs = tk.Frame(top, bg=WHITE)
+        self.reset_button = ttk.Button(self.inputs, text='全国价', command=self.reset_price, style='Quiet.TButton')
         self.reset_button.pack(side='right')
-        self.entry = ttk.Entry(top, textvariable=self.price, width=7, justify='right')
-        self.entry.pack(side='right', padx=6)
-        label(top, '售价（元/公斤）', color=MUTED).pack(side='right')
+        self.entry = ttk.Entry(self.inputs, textvariable=self.price, width=7, justify='right')
+        self.entry.pack(side='right', padx=px(5))
+        self.unit = label(top, '元/公斤', color=MUTED)
+        self.unit.pack(side='right', padx=px(6))
         self.price.trace_add('write', self.reprice)
-        table = ttk.Treeview(parent, columns=('name', 'period', 'cost', 'gap'), show='headings',
-                             selectmode='browse', height=6, style='Cost.Treeview')
-        for key, name, width, anchor in [('name', '公司', 78, 'w'), ('period', '成本期', 83, 'center'),
-                                          ('cost', '完全成本', 95, 'e'), ('gap', '售价减成本', 102, 'e')]:
+        table = ttk.Treeview(parent, columns=('name', 'month', 'sale', 'period', 'cost', 'gap'),
+                             show='headings', selectmode='browse', height=6, style='Cost.Treeview')
+        for key, name, width, anchor in [('name', '公司', 69, 'w'), ('month', '销售月', 69, 'center'),
+                                        ('sale', '均价', 50, 'e'), ('period', '成本期', 69, 'center'),
+                                        ('cost', '完全成本', 75, 'e'), ('gap', '售价减成本', 89, 'e')]:
             table.column(key, anchor=anchor, width=px(width), minwidth=px(width))
             table.heading(key, text=name, anchor=anchor)
         style = ttk.Style(self)
@@ -156,11 +164,8 @@ class MarketBoard(tk.Frame):
                         font=(FONT, 10), foreground=MUTED)
         style.map('Cost.Treeview', background=[('selected', '#fff1e6')], foreground=[('selected', INK)])
         table.tag_configure('alt', background='#fafafa')
-        for i, (code, row) in enumerate(self.panel.overview_profiles.items()):
-            cost = row['cost']
-            table.insert('', 'end', iid=code, tags=('alt',) if i%2 else (),
-                         values=(row['name'], cost['period'] if cost else '—',
-                                 self.cost_text(cost) if cost else '未核实', '—'))
+        for i, code in enumerate(self.panel.overview_profiles):
+            table.insert('', 'end', iid=code, tags=('alt',) if i%2 else ())
         table.selection_set(table.get_children()[0])
         table.pack(fill='x')
         self.scenario_table = table
@@ -174,6 +179,7 @@ class MarketBoard(tk.Frame):
         self.note = label(bottom, color=MUTED, anchor='w', justify='left')
         self.note.pack(side='left', fill='x', expand=True)
         self.note.bind('<Configure>', lambda e: self.note.configure(wraplength=max(80, e.width - 3)))
+        self.reprice()
 
     def sync_selection(self, _=None):
         if self.scenario_table.selection() and hasattr(self.panel, 'overview_table'):
@@ -183,18 +189,31 @@ class MarketBoard(tk.Frame):
         self.sync_selection()
         self.panel.overview_navigate(target)
 
+    def _set_basis(self, by_company, value=None, region=None):
+        self.by_company = by_company
+        self.custom = False
+        self.scenario_region = region
+        self._setting_price = True
+        try:
+            self.price.set('' if value is None else f'{value:.2f}')
+        finally:
+            self._setting_price = False
+        self.reprice()
+
+    def use_company_prices(self):
+        self._set_basis(True)
+
     def reset_price(self, region=None):
         hog = self.products.get('hog', {})
         rows = hog.get('rows', {})
         if not isinstance(region, str) or region not in rows:
             region = None
         value = rows[region]['price'] if region else hog.get('price')
-        self.price.set('' if value is None else f'{value:.2f}')
-        self.custom = False
-        self.scenario_region = region
-        self.reprice()
+        self._set_basis(False, value, region)
 
     def price_basis(self):
+        if self.by_company:
+            return '公司销售简报'
         if self.custom:
             return '手动售价'
         return f'{self.scenario_region}猪价' if self.scenario_region else '外三元均价'
@@ -206,18 +225,60 @@ class MarketBoard(tk.Frame):
             self.detail_window.destroy()
             self.entry.focus_set()
 
+    def _show_columns(self, columns):
+        # Tk defers stretching after a displaycolumns change until the next resize.
+        table = self.scenario_table
+        visible = table['displaycolumns']
+        if '#all' in visible:
+            visible = table['columns']
+        width = sum(table.column(key, 'width') for key in visible)
+        table.configure(displaycolumns=columns)
+        minimum = [table.column(key, 'minwidth') for key in columns]
+        extra, remainder = divmod(max(0, width - sum(minimum)), len(columns))
+        for i, (key, size) in enumerate(zip(columns, minimum)):
+            table.column(key, width=size + extra + (i < remainder))
+
     def reprice(self, *args):
+        if self._setting_price:
+            return
         if args:
+            self.by_company = False
             self.custom = True
             self.scenario_region = None
-        price = price_input(self.price.get())
+        if self.by_company and self.inputs.winfo_manager():
+            self.inputs.pack_forget()
+            self.scenario_title.configure(text='猪企售价与成本')
+            self.mode_button.configure(text='统一试算', command=self.reset_price)
+            self._show_columns(self.scenario_table['columns'])
+        elif not self.by_company and not self.inputs.winfo_manager():
+            self.inputs.pack(side='right', before=self.unit, padx=(0, px(5)))
+            self.scenario_title.configure(text='统一售价试算')
+            self.mode_button.configure(text='回到公司均价', command=self.use_company_prices)
+            self._show_columns(('name', 'period', 'cost', 'gap'))
+
+        self.comparisons = {}
+        scenario = {'price': price_input(self.price.get()), 'basis': self.price_basis()}
+        if not self.by_company and not self.custom:
+            scenario.update(date=self.snapshot_day, url=self.products.get('hog', {}).get('url'))
         for code, row in self.panel.overview_profiles.items():
-            self.scenario_table.set(code, 'gap', difference(price, row['cost']))
-        basis = self.price_basis()
-        note = f'{basis} · 跨期价差，非利润' if price is not None else '售价须大于 0 且不超过 999，最多两位小数'
-        if price is None and not self.custom:
-            note = '无外三元报价，可输入售价'
-        self.note.configure(text=note, fg=MUTED if price is not None else WARNING_COLOR)
+            sale = latest_sale(self.panel.company_months.get(code[:6], ())) if self.by_company else scenario
+            cost = row['cost']
+            price = sale['price']
+            gap = difference(price, cost)
+            self.comparisons[code] = dict(sale, gap=gap)
+            self.scenario_table.item(code, values=(
+                row['name'], sale.get('period') or '—', f'{price:.2f}' if price is not None else '—',
+                cost['period'] if cost else '—', self.cost_text(cost) if cost else '未核实', gap))
+        if self.by_company:
+            comparable = [code for code, sale in self.comparisons.items() if sale['gap'] != '—']
+            same = sum(self.comparisons[code]['period'] == self.panel.overview_profiles[code]['cost']['period']
+                       for code in comparable)
+            self.note.configure(text=f'月报均价 · {same} 家同月，{len(comparable) - same} 家跨期 · 价差非利润', fg=MUTED)
+        elif scenario['price'] is None:
+            note = '售价须大于 0 且不超过 999，最多两位小数' if self.custom else '无外三元报价，可输入售价'
+            self.note.configure(text=note, fg=WARNING_COLOR)
+        else:
+            self.note.configure(text=f'{self.price_basis()} · 跨期价差，非利润', fg=MUTED)
 
     def set_snapshot(self, snapshot):
         products = compare_market(snapshot)
@@ -231,7 +292,7 @@ class MarketBoard(tk.Frame):
         self.price_title = f'{day}      {scope}'
         for control in (self.reset_button, self.detail_button, self.panel.overview_map_button):
             control.state(['!disabled'] if count else ['disabled'])
-        if not self.custom:
+        if not self.by_company and not self.custom:
             self.reset_price(self.scenario_region)
         for name, button in self.choices.items():
             button.state(['!disabled'] if name in self.products else ['disabled'])
@@ -240,7 +301,7 @@ class MarketBoard(tk.Frame):
         self.select_product(self.key)
 
     def state(self):
-        return {'product': self.key, 'comparison': self.field.get(), 'region': self.scenario_region,
+        return {'by_company': self.by_company, 'product': self.key, 'comparison': self.field.get(), 'region': self.scenario_region,
                 'scenario': self.price.get() if self.custom and price_input(self.price.get()) else None}
 
     def restore(self, state):
@@ -250,8 +311,10 @@ class MarketBoard(tk.Frame):
             self.field.set(state['comparison'])
         if isinstance(state.get('scenario'), str) and price_input(state['scenario']):
             self.price.set(state['scenario'])
-        else:
+        elif state.get('region') or state.get('by_company') is False:
             self.reset_price(state.get('region'))
+        else:
+            self.use_company_prices()
         product = state.get('product')
         self.select_product(product if isinstance(product, str) and product in self.products else 'hog')
 

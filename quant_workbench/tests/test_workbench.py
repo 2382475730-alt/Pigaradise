@@ -260,17 +260,28 @@ def test_deep_six_company_switch_inputs_and_export_clear_invalid_state(app):
 
 
 def test_overview_links_selected_company_and_actual_cost_source(app,monkeypatch):
-    from quant_workbench_app import pork
-    p=app.panel;opened=[]
-    monkeypatch.setattr(pork.os,'startfile',lambda path:opened.append(Path(path)))
+    from quant_workbench_app import swine_overview
+    p = app.panel
+    opened = []
+    monkeypatch.setattr(swine_overview.webbrowser, 'open_new_tab', opened.append)
     assert len(p.overview_table.get_children())==6
     p.overview_table.selection_set('001201.SZ');p.overview_navigate('funding')
     assert p.pages.select()==str(p.frames['companies'])
     assert p.research_books['companies'].index(p.research_books['companies'].select())==1
     assert p.deep_names[p.funding_company.get()]=='001201.SZ'
-    p.overview_navigate('companies');p.open_cost_document()
-    assert opened[0].name=='S_001201_AN202609151829418815.pdf' and opened[0].is_file()
-    assert '2026-07' in p.company_detail.get('1.0','end')
+    p.overview_navigate('companies')
+    assert '2026-11' in p.company_detail.get('1.0','end')
+    for code, profile in p.overview_profiles.items():
+        assert p.company_rows[code]['cost'] == profile['cost']
+        p.company_table.selection_set(code)
+        p.show_company()
+        window = p.open_cost_document()
+        try:
+            next(child for child in window.winfo_children() if child.winfo_class() == 'TButton').invoke()
+            assert opened[-1] == profile['cost_url']
+            assert profile['cost_published'] in p.source_description(profile['cost_source'])
+        finally:
+            window.destroy()
 
 
 def test_official_overview_company_provenance_and_export(app,monkeypatch):
@@ -447,6 +458,63 @@ def test_swine_presentation_has_only_four_main_pages(app):
     assert p.valuation_display.winfo_manager() == 'pack'
 
 
+def test_company_sales_drive_overview_and_export(app, monkeypatch):
+    import csv
+    from quant_workbench_app import swine_overview
+
+    monkeypatch.setattr(swine_overview, 'RUNTIME', app.test_output_root)
+    panel, board = app.panel, app.panel.market_board
+    table = board.scenario_table
+    original = panel.company_months
+    monkeypatch.setattr(panel, 'company_months', {})
+
+    def sale(month, price):
+        return dict(period=month, date='2026-12-08', price=price, scope='商品猪',
+                    url='https://example.org/report.pdf', volume=10, revenue=1)
+
+    try:
+        board.restore({})
+        assert board.by_company
+        panel.apply_months({
+            '002714.SZ': [sale('2026-11', 8.93), sale('2026-10', 10.01)],
+            '603477.SH': [sale('2026-10', 9.99)],
+            '605296.SH': [sale('2026-10', 10.50), sale('2026-11', None)],
+            '600975.SH': [sale('2026-11', 8.7)],
+        })
+        assert table.set('002714.SZ', 'gap') == '约-2.47'
+        assert table.set('603477.SH', 'month') == '2026-10'
+        assert table.set('603477.SH', 'gap') == '-1.93'
+        assert table.set('605296.SH', 'month') == '2026-11'
+        assert table.set('605296.SH', 'sale') == table.set('605296.SH', 'gap') == '—'
+        assert table.set('600975.SH', 'sale') == '8.70'
+        assert table.set('600975.SH', 'gap') == table.set('001201.SZ', 'gap') == '—'
+        board.set_snapshot(None)
+        assert table.set('002714.SZ', 'gap') == '约-2.47'
+        board.set_snapshot(panel.overview_market_snapshot)
+        assert board.by_company and table.set('002714.SZ', 'sale') == '8.93'
+        folder = panel.export_overview()
+        with (folder/'cost_scenario.csv').open(encoding='utf-8-sig', newline='') as stream:
+            rows = list(csv.reader(stream))[1:]
+        assert rows[0][4:10] == ['8.93', '公司销售简报', '2026-11', '2026-12-08', '商品猪',
+                                 'https://example.org/report.pdf']
+        assert rows[0][10:] == ['2026-12-09', panel.overview_profiles['002714.SZ']['cost_url'], '约-2.47']
+        assert rows[2][4] == '' and rows[2][-1] == '—'
+        panel.apply_months({'002714.SZ': [sale('2026-11', 9.00)]})
+        assert table.set('002714.SZ', 'gap') == '约-2.40'
+        board.mode_button.invoke()
+        board.price.set('12.50')
+        panel.apply_months({'002714.SZ': [sale('2026-12', 10.50)]})
+        assert table.set('002714.SZ', 'gap') == '约+1.10'
+        board.mode_button.invoke()
+        assert table.set('002714.SZ', 'gap') == '约-0.90'
+    finally:
+        panel.overview_export_note.pack_forget()
+        panel.company_months = original
+        panel.apply_months({})
+        board.set_snapshot(panel.overview_market_snapshot)
+        board.use_company_prices()
+
+
 def test_market_board_selection_scenario_and_export(app, monkeypatch):
     import csv
     from quant_workbench_app import swine_overview
@@ -459,6 +527,7 @@ def test_market_board_selection_scenario_and_export(app, monkeypatch):
     assert legacy and len(legacy['quotes']) == 2
     try:
         panel.overview_market_snapshot = None
+        board.reset_price()
         board.set_snapshot(None)
         assert not board.price.get() and board.detail_button.instate(['disabled'])
         assert all(board.scenario_table.set(code, 'gap') == '—' for code in panel.overview_profiles)
@@ -475,9 +544,9 @@ def test_market_board_selection_scenario_and_export(app, monkeypatch):
         assert board.price_basis() == '广东猪价'
         saved = board.state()
         board.price.set('12.50')
-        assert board.scenario_table.set('002714.SZ', 'gap') == '＞+1.00'
+        assert board.scenario_table.set('002714.SZ', 'gap') == '约+1.10'
         assert board.scenario_table.set('600975.SH', 'gap') == '—'
-        assert board.scenario_table.set('603477.SH', 'gap') == '≥+0.10'
+        assert board.scenario_table.set('603477.SH', 'gap') == '+0.58'
         manual = board.state()
         board.restore(saved)
         assert board.scenario_region == '广东'
@@ -489,7 +558,7 @@ def test_market_board_selection_scenario_and_export(app, monkeypatch):
         folder = panel.export_overview()
         with (folder/'cost_scenario.csv').open(encoding='utf-8-sig', newline='') as stream:
             costs = list(csv.reader(stream))
-        assert len(costs) == 7 and costs[1][-1] == '＞+1.00'
+        assert len(costs) == 7 and costs[1][-1] == '约+1.10'
         with (folder/'provincial_quotes.csv').open(encoding='utf-8-sig', newline='') as stream:
             quotes = list(csv.reader(stream))
         assert len(quotes) == 63 and all(row[0] == legacy['date'] for row in quotes[1:])
@@ -501,7 +570,7 @@ def test_market_board_selection_scenario_and_export(app, monkeypatch):
         assert board.key == 'hog'
     finally:
         panel.overview_export_note.pack_forget()
-        board.reset_price()
+        board.use_company_prices()
         board.field.set('day_change')
         panel.update_overview_market(original, '本地快照')
 

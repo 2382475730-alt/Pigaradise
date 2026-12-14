@@ -11,7 +11,7 @@ from .display import NUMBER, px
 from .motion import animate, cancel, enabled
 from .paths import PROJECT
 from .swine_data import ROOT, latest_statement, read
-from .swine_overview import OVERVIEW_ROOT, cost_text
+from .swine_overview import cost_text, reviewed_overview
 from .ui_presentation import WARNING_COLOR, change_color, style_tree
 from .widgets import set_text, text_panel
 from .workbench_theme import ACCENT, BASE, FONT, INK, MUTED, RULE, card_corners
@@ -52,7 +52,7 @@ def focus_notes(row, verified):
     if row['group'] != 'core':
         return [('研究范围', row['reason']), ('资金口径', '未核实可动用现金与可比完全成本。')]
     cost = row['cost']
-    basis = f"{cost['period']}  {cost_text(cost)} 元/公斤，{cost['definition']}" if cost else '未核实可比完全成本。'
+    basis = f"{cost['period']}  {cost_text(cost)} 元/公斤，{cost['definition']}" if cost else (verified or {}).get('cost_note', '未核实可比完全成本。')
     notes = [('成本口径', basis)]
     notes.append(('短期义务', '短期借款加一年内到期的非流动负债，含部分租赁。'))
     if row['code'] == '002124.SZ':
@@ -106,7 +106,7 @@ def company_notes(row, latest, verified):
         notes.append(('完全成本', (f"{cost['period']}   {cost_text(cost)} 元/公斤，{cost['definition']}。"
                             f"原文见{cost['locator']}。")))
     elif row['group'] == 'core':
-        notes.append(('完全成本', '尚无可核实的可比值，不能由毛利率倒推。'))
+        notes.append(('完全成本', (verified or {}).get('cost_note', '尚无可核实的可比值，不能由毛利率倒推。')))
     if row['due'] is not None:
         notes.append(('现金覆盖', (f"可动用现金 {amount(row['available'])} 亿元，短期义务 {amount(row['due'])} 亿元，"
                             f"覆盖率 {ratio(row['coverage'])}。短期义务取短期借款加一年内到期的非流动负债，"
@@ -382,16 +382,20 @@ def tint_selection(bar, item, neutral):
 class CompanyViewMixin:
     def build_companies(self):
         page = self.split_research_page('companies', '经营与成本', '现金承受力')
-        self.company_verified = {r['code']: r for r in read(OVERVIEW_ROOT / 'overview.json')['companies']}
+        self.overview_data, self.overview_sources = reviewed_overview()
+        self.company_verified = {r['code']: r for r in self.overview_data['companies']}
         profiles = {r['code']: r for r in self.deep['profiles']}
-        costs = {r['code']: r for r in self.deep['costs']}
         self.company_rows = {
-            code: comparison_record(r, profiles.get(code, {}), self.company_verified.get(code, {}), costs.get(code))
+            code: comparison_record(r, profiles.get(code, {}), self.company_verified.get(code, {}),
+                                    self.company_verified.get(code, {}).get('cost'))
             for code, r in self.by_code.items()
         }
         self.company_months = {}
         for row in sorted(read(ROOT / 'results/monthly_operations.json'), key=lambda r: r['month']):
             self.company_months.setdefault(row['code'], []).append(row)
+        sales = self.winfo_toplevel().live.data.get('sales')
+        if sales:
+            self._merge_months(sales['history'])
 
         bar = ttk.Frame(page)
         bar.pack(fill='x', pady=px((6, 10)))
@@ -719,7 +723,7 @@ class CompanyViewMixin:
             paint_quote(self.company_quote_label, code)
         warning = row['debt_ratio'] is not None and row['debt_ratio'] >= DEBT_SCREEN
         self.company_note.configure(text=f'半年末资产负债率达到 {DEBT_SCREEN:.0%} 筛查线' if warning else '')
-        self.company_cost.configure(state='normal' if row['cost'] else 'disabled')
+        self.company_cost.configure(state='normal' if verified else 'disabled')
         for button in (self.company_cash, self.company_pressure, self.company_valuation):
             button.configure(state='normal' if verified else 'disabled')
         self.company_filings.configure(state='normal' if verified else 'disabled')
@@ -752,7 +756,7 @@ class CompanyViewMixin:
         else:
             graph.pack_forget()
 
-    def apply_months(self, history):
+    def _merge_months(self, history):
         for code, records in history.items():
             series = {r['month']: r for r in self.company_months.get(code[:6], ())}
             for item in records:
@@ -761,6 +765,11 @@ class CompanyViewMixin:
                     'price_per_kg': item['price'], 'scope': item['scope'],
                     'volume_10k': item['volume'], 'revenue_100m': item['revenue']}
             self.company_months[code[:6]] = [series[p] for p in sorted(series)]
+
+    def apply_months(self, history):
+        self._merge_months(history)
+        if self.market_board.by_company:
+            self.market_board.reprice()
         self.show_company()
 
     def _show_company_sales(self, row, verified, switching):

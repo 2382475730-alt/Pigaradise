@@ -175,7 +175,7 @@ def capture_market_ranges(panel, name):
     app.update()
     assert all(board.scenario_table.set(code, 'gap') == '—' for code in panel.overview_profiles)
     records.append(capture(app, 'market_invalid'+suffix))
-    board.reset_price()
+    board.use_company_prices()
     app.update()
     panel.show_extra('industry', toggle=False)
     app.update()
@@ -247,6 +247,8 @@ try:
         app.update()
         time.sleep(.02)
     panel = app.panel
+    from quant_workbench_app.swine_live_sales import load_history
+    panel.apply_months(load_history())
     assert panel is not None and app.container.winfo_children() == [panel]
     assert not panel.weekly_board.winfo_ismapped() and not panel.overview_company_section.winfo_ismapped()
     for index in range(len(panel.pages.tabs())):
@@ -269,6 +271,10 @@ try:
         details = panel.open_overview_company()
         details.geometry(geometry(990, 730)+'+40+40');app.update()
         records.append(capture(details, f'overview_cash_{code}'));details.destroy()
+        source = panel.open_overview_original(panel.overview_profiles[code]['cost_source'])
+        app.update()
+        records.append(capture(source, f'cost_source_{code}'))
+        source.destroy()
     for metric in ('capacity','price','hog_inventory','slaughter','pork_output','psy'):
         details = panel.open_overview_metric(metric)
         details.geometry(geometry(960, 700)+'+40+40');app.update()

@@ -3,6 +3,8 @@ import csv
 import json
 import os
 import tkinter as tk
+import webbrowser
+from decimal import Decimal
 from datetime import datetime
 from tkinter import ttk
 from zoneinfo import ZoneInfo
@@ -13,7 +15,7 @@ from matplotlib.figure import Figure
 
 from .display import FONT, geometry, px
 from .market_board import MarketBoard
-from .market_comparison import export_comparison, price_input
+from .market_comparison import export_comparison
 from .paths import PROJECT, RUNTIME, SETTINGS
 from .swine_data import read
 from .swine_market_quotes import archived_snapshot, legacy_snapshot
@@ -61,11 +63,38 @@ def cost_text(cost):
     return qualifier + f"{cost['value']:.2f}"
 
 
+def reviewed_overview():
+    """Apply the cost review only to the display copy, never to a historical strategy."""
+    data = read(OVERVIEW_ROOT / 'overview.json')
+    sources = {s['id']: s for s in read(OVERVIEW_ROOT / 'sources.json')}
+    review = read(PROJECT / 'config/swine_costs.json')
+    data['cost_checked_on'] = review['checked_on']
+    data['notes'] = [n for n in data['notes'] if not n.startswith('新五丰未核实到可比绝对完全养殖成本')]
+    data['notes'].append(f"完全成本核至 {review['checked_on']}，按公司披露期间列示。新五丰仅披露降本趋势，未取得可比绝对值。")
+    for company in data['companies']:
+        code = company['code']
+        entry = review['companies'][code]
+        sid = 'COST_' + code[:6]
+        source = dict(entry, id=sid, publisher=company['name'],
+                      provenance='深交所互动易公司答复' if 'question_id' in entry else '公司投资者关系活动记录，东方财富转存')
+        sources[sid] = source
+        company['cost_source'] = sid
+        company['cost_published'] = entry['published_date']
+        company['cost_url'] = entry['url']
+        company['cost_note'] = entry['definition']
+        company['cost'] = None
+        if entry['value'] is not None:
+            factor = {'元/公斤': 1, '元/斤': 2}[entry['unit']]
+            value = Decimal(str(entry['value'])) * factor
+            company['cost'] = dict(code=code, value=float(value), period=entry['period'],
+                                   definition=entry['definition'], qualifier=entry['qualifier'],
+                                   source_id=sid, locator=entry['locator'])
+    return data, sources
+
+
 class OverviewMixin:
     def build_overview(self):
-        self.overview_data = read(OVERVIEW_ROOT / 'overview.json')
-        self.overview_sources = {s['id']: s for s in read(OVERVIEW_ROOT / 'sources.json')}
-        self.overview_profiles = {r['code']: r for r in self.overview_data['companies']}
+        self.overview_profiles = self.company_verified
         self.overview_change_labels = []
         news = OVERVIEW_ROOT / 'industry_update.md'
         if news.exists():
@@ -606,6 +635,9 @@ class OverviewMixin:
 
     def source_description(self, sid):
         source = self.overview_sources[sid]
+        if 'excerpt' in source:
+            return (f"{source['title']}\n披露日 {source['published_date']}    {source['provenance']}\n"
+                    f"{source['locator']}\n“{source['excerpt']}”\n{source['definition']}\n{source['url']}\n")
         return (f"{source['title']}\n发布：{source.get('published_date') or '专题页未列发布日期'}\n"
                 f"来源：{source['url']}\n原件：{OVERVIEW_ROOT / source['local_path']}\n"
                 f"{source.get('provenance', '本轮从官方披露渠道取得并归档')}\n")
@@ -628,21 +660,28 @@ class OverviewMixin:
                 f"资产负债率 {r['debt_ratio']:.2%}＝合并负债 {amount(r['liabilities'])} ÷ 合并资产 {amount(r['assets'])}\n"
                 f"同期合并货币资金 {amount(r['latest_cash_gross'])}；{r['latest_cash_status']}。\n\n"
                 f"完全养殖成本：{cost_text(cost)} 元/kg；期间 {cost['period'] if cost else '未披露可比值'}\n"
-                f"{cost['definition'] if cost else '未核实到官方披露的可比绝对完全成本，不用成本降幅、付现成本或目标代替。'}\n"
+                f"{r['cost_note']}\n"
                 f"PB {r['pb']:.2f}；{r['pb_source_note']}。净资产报告期 {r['pb_book_period']}。\n\n"
                 '现金来源\n' + self.source_description(r['cash_source']) + '\n资产负债率来源\n' +
-                self.source_description(r['debt_source']) + ('\n成本来源\n' + self.source_description(cost['source_id']) if cost else ''))
+                self.source_description(r['debt_source']) + '\n成本来源\n' + self.source_description(r['cost_source']))
         bar = ttk.Frame(window, padding=8)
         bar.pack(fill='x')
         ttk.Button(bar, text='打开现金附注原件', command=lambda: self.open_overview_original(r['cash_source'])).pack(side='left')
         ttk.Button(bar, text='打开最近财报', command=lambda: self.open_overview_original(r['debt_source'])).pack(side='left', padx=6)
-        if cost:
-            ttk.Button(bar, text='打开成本原件', command=lambda: self.open_overview_original(cost['source_id'])).pack(side='left')
+        ttk.Button(bar, text='成本披露', command=lambda: self.open_overview_original(r['cost_source'])).pack(side='left')
         text_panel(window, text)
         return window
 
     def open_overview_original(self, sid):
         source = self.overview_sources[sid]
+        if 'excerpt' in source:
+            window = tk.Toplevel(self)
+            window.title(source['publisher'] + ' · 成本披露')
+            window.geometry(geometry(800, 430))
+            ttk.Button(window, text='打开披露原文 ↗', command=lambda: webbrowser.open_new_tab(source['url'])).pack(
+                anchor='e', padx=px(16), pady=px(10))
+            text_panel(window, self.source_description(sid))
+            return window
         path = (OVERVIEW_ROOT / source['local_path']).resolve()
         if not path.is_relative_to(OVERVIEW_ROOT.resolve()) or not path.is_file():
             raise ValueError('原件路径不可用')
@@ -701,7 +740,7 @@ class OverviewMixin:
         window.minsize(px(820), px(550))
         bar = ttk.Frame(window, padding=(12, 8))
         bar.pack(fill='x')
-        ttk.Label(bar, text='研究资料    ·    核查日 ' + self.overview_data['as_of'],
+        ttk.Label(bar, text=f"基础资料 {self.overview_data['as_of']}    ·    成本核查 {self.overview_data['cost_checked_on']}",
                   style='Heading.TLabel').pack(side='left')
         view = table(window, [('资料与来源', 560), ('公布日期', 130), ('渠道', 240)], 10)
         detail = text_panel(window)
@@ -729,26 +768,26 @@ class OverviewMixin:
         with (folder / 'companies.csv').open('w', encoding='utf-8-sig', newline='') as stream:
             writer = csv.writer(stream)
             writer.writerow(['公司', '完全成本/元kg', '成本期间', '可动用现金/亿元', '现金余额日',
-                             '资产负债率', '负债率余额日', 'PB', '行情日', 'PB净资产期'])
+                             '资产负债率', '负债率余额日', 'PB', '行情日', 'PB净资产期', '成本披露日', '成本披露原文'])
             for r in self.overview_data['companies']:
                 writer.writerow([r['name'], cost_text(r['cost']), r['cost']['period'] if r['cost'] else '',
                     r['cash_available'] / 1e8, r['cash_period'], r['debt_ratio'], r['debt_period'],
-                    r['pb'], r['pb_market_date'], r['pb_book_period']])
+                    r['pb'], r['pb_market_date'], r['pb_book_period'], r['cost_published'], r['cost_url']])
         self.make_overview_export_figure().savefig(folder / 'industry.png', dpi=160)
         (folder / '口径说明.txt').write_text('\n'.join(self.overview_data['notes']) + '\n\n' +
             '\n'.join(self.source_description(sid) for sid in self.overview_sources), encoding='utf-8')
         board = self.market_board
-        basis = board.price_basis()
-        if not board.custom:
-            basis = f"{basis} {self.overview_market_snapshot['date']}" if self.overview_market_snapshot else '无报价'
         export_comparison(folder, self.overview_market_snapshot, board.products,
-                          self.overview_data['companies'], price_input(board.price.get()),
-                          basis, cost_text)
+                          self.overview_data['companies'], board.comparisons, cost_text)
         with (folder / '口径说明.txt').open('a', encoding='utf8') as stream:
             stream.write('\n\n分省行情与成本试算\n' + self.market_status_text + '\n')
             stream.write('猪好多网报价按省区市等权，均价和原表日涨跌分别取算术平均。月涨跌为同表对照日的差额。'
                          '地区报价与官方全国集贸市场周价的样本、时间和品种不同。\n')
-            stream.write('试算使用界面所示售价减去各期披露的完全成本。成本上界对应价差下界，未核实成本留空。'
+            if board.by_company:
+                stream.write('各公司分别取最新收录销售简报的当月均价，销售月、披露日、品种和原文见 cost_scenario.csv。\n')
+            else:
+                stream.write(f'统一售价试算采用{board.price_basis()}。\n')
+            stream.write('售价减去各期披露的完全成本。成本上界对应价差下界，缺少售价或可比成本时不计算。'
                          '跨期试算未计销量和业务结构，不能代替实际利润。\n')
         live = self.winfo_toplevel().live
         if any(live.data.values()):
@@ -759,7 +798,7 @@ class OverviewMixin:
                 stream.write('\n联网更新见 updates.json。各来源单列日期和获取时间。交易所快照可能延迟。'
                              '月报销量为万头，售价为元/公斤，收入为亿元。请对照各公司的披露口径。'
                              '日终估值取自 Tushare daily_basic，总市值单位万元。'
-                             'overview.json 和 companies.csv 为原研究快照，industry.png 含已收录的周价更新。\n')
+                             'overview.json 和 companies.csv 含已核验的成本更新，其他财务数据沿用原研究快照。industry.png 含已收录的周价更新。\n')
         self.overview_export_note.configure(text='已导出至 ' + str(folder), wraplength=px(900))
         self.overview_export_note.pack(before=self.market_board, fill='x', pady=(0, 8))
         self.overview_scroll.yview_moveto(0)

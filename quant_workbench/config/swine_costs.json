@@ -1,0 +1,86 @@
+{
+  "checked_on": "2026-12-14",
+  "companies": {
+    "002714.SZ": {
+      "period": "2026-11",
+      "value": 11.4,
+      "unit": "元/公斤",
+      "qualifier": "approximate",
+      "definition": "生猪养殖完全成本，披露为约数",
+      "locator": "深交所互动易 12 月 9 日答复",
+      "title": "牧原股份关于2026-11完全成本的互动易答复",
+      "published_date": "2026-12-09",
+      "url": "https://irm.cninfo.com.cn/ircs/question/questionDetail?questionId=2421320859293016064",
+      "excerpt": "公司2026年11月的生猪养殖完全成本在11.4元/kg左右",
+      "question_id": "2421320859293016064"
+    },
+    "603477.SH": {
+      "period": "2026-09",
+      "value": 5.96,
+      "unit": "元/斤",
+      "qualifier": "reported",
+      "definition": "商品肥猪完全成本，原值 5.96 元/斤，按每公斤 2 斤换算",
+      "locator": "10 月 30 日投关记录第二问",
+      "title": "乐山巨星农牧股份有限公司投资者关系活动记录表(2026年10月30日)",
+      "published_date": "2026-11-02",
+      "url": "https://data.eastmoney.com/notices/detail/603477/AN202611021831328476.html",
+      "excerpt": "2026年9月，商品肥猪完全成本降至5.96元/斤",
+      "archive_url": "https://pdf.dfcfw.com/pdf/H2_AN202611021831328476_1.pdf",
+      "sha256": "f430df2141162401fd0dd7e22b4a79de6563bffbf83daa02c18bceeee92e66d3"
+    },
+    "605296.SH": {
+      "period": "2026-09",
+      "value": 11.6,
+      "unit": "元/公斤",
+      "qualifier": "reported",
+      "definition": "生猪养殖完全成本",
+      "locator": "10 月 30 日业绩说明会第一问",
+      "title": "云南神农农业产业集团股份有限公司投资者关系活动记录表(2026年10月30日)",
+      "published_date": "2026-10-30",
+      "url": "https://data.eastmoney.com/notices/detail/605296/AN202610301831227174.html",
+      "excerpt": "9月份公司完全成本为11.6元/公斤",
+      "archive_url": "https://pdf.dfcfw.com/pdf/H2_AN202610301831227174_1.pdf",
+      "sha256": "773321fff2818027cd000887343c85ab7670648fa0829b293c703eabf4efb7a9"
+    },
+    "001201.SZ": {
+      "period": "2026-11",
+      "value": 13.4,
+      "unit": "元/公斤",
+      "qualifier": "reported",
+      "definition": "公司商品猪完全成本，售价仅含商品肥猪",
+      "locator": "深交所互动易 12 月 14 日答复",
+      "title": "东瑞股份关于2026-11完全成本的互动易答复",
+      "published_date": "2026-12-14",
+      "url": "https://irm.cninfo.com.cn/ircs/question/questionDetail?questionId=2408939155792199680",
+      "excerpt": "2026年11月份公司商品猪完全成本为13.4元/公斤",
+      "question_id": "2408939155792199680"
+    },
+    "600975.SH": {
+      "period": null,
+      "value": null,
+      "unit": null,
+      "qualifier": null,
+      "definition": "仅披露养殖成本同比下降，未核实到每公斤完全成本",
+      "locator": "投关记录 2026008 第二问",
+      "title": "湖南新五丰股份有限公司投资者关系活动记录表(2026008)",
+      "published_date": "2026-12-04",
+      "url": "https://data.eastmoney.com/notices/detail/600975/AN202612041832376549.html",
+      "excerpt": "养殖成本同比实现下降",
+      "archive_url": "https://pdf.dfcfw.com/pdf/H2_AN202612041832376549_1.pdf",
+      "sha256": "8aeb8ed0d3772f425d8750d216a2d10046ffecf9480ef29346d5db5a3bc1d6a5"
+    },
+    "002124.SZ": {
+      "period": "2026-10",
+      "value": 12.4,
+      "unit": "元/公斤",
+      "qualifier": "reported",
+      "definition": "育肥完全成本，含空栏费用 0.53 元/公斤",
+      "locator": "深交所互动易 11 月 18 日答复",
+      "title": "天邦食品关于2026-10完全成本的互动易答复",
+      "published_date": "2026-11-18",
+      "url": "https://irm.cninfo.com.cn/ircs/question/questionDetail?questionId=2405098958155546624",
+      "excerpt": "2026年10月份育肥完全成本为12.4元/公斤，其中包含空栏费用影响0.53元/公斤",
+      "question_id": "2405098958155546624"
+    }
+  }
+}

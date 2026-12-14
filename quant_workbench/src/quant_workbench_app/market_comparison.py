@@ -99,7 +99,18 @@ def difference(price, cost):
     return f'{qualifier}{gap:+.2f}' if gap else qualifier + '0.00'
 
 
-def export_comparison(folder, snapshot, products, companies, scenario, basis, cost_text):
+def latest_sale(records):
+    """Select the issuer's latest period first, even if its price is unavailable."""
+    row = max(records, key=lambda r: (r['month'], r.get('publication') or ''), default={})
+    return {
+        'price': price_input(str(row.get('price_per_kg'))),
+        'period': row.get('month'), 'date': row.get('publication'),
+        'basis': '公司销售简报', 'scope': row.get('scope'),
+        'url': row.get('url') or row.get('source'),
+    }
+
+
+def export_comparison(folder, snapshot, products, companies, comparisons, cost_text):
     if snapshot:
         (folder / 'market_snapshot.json').write_text(
             json.dumps(snapshot, ensure_ascii=False, indent=2), encoding='utf8')
@@ -113,9 +124,13 @@ def export_comparison(folder, snapshot, products, companies, scenario, basis, co
                                      row['month_change'], product['url']])
     with (folder / 'cost_scenario.csv').open('w', newline='', encoding='utf-8-sig') as stream:
         writer = csv.writer(stream)
-        writer.writerow(['公司', '完全成本/元每公斤', '成本期间', '披露口径', '假设售价/元每公斤', '假设来源',
-                         '售价减成本/元每公斤（跨期试算，非实际利润）'])
+        writer.writerow(['公司', '完全成本/元每公斤', '成本期间', '成本口径', '售价/元每公斤', '售价来源',
+                         '销售月', '披露日或报价日', '售价口径', '售价原文', '成本披露日', '成本披露原文', '售价减成本/元每公斤（非实际利润）'])
         for company in companies:
             cost = company['cost']
+            sale = comparisons[company['code']]
+            price = sale['price']
             writer.writerow([company['name'], cost_text(cost), (cost or {}).get('period'),
-                             (cost or {}).get('definition'), scenario, basis, difference(scenario, cost)])
+                             company['cost_note'], f'{price:.2f}' if price is not None else None,
+                             sale['basis'], sale.get('period'), sale.get('date'), sale.get('scope'),
+                             sale.get('url'), company['cost_published'], company['cost_url'], sale['gap']])

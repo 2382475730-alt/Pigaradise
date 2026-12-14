@@ -14,7 +14,27 @@ from quant_workbench_app.company_view import (
 )
 from quant_workbench_app.swine_data import ROOT, all_companies, read
 from quant_workbench_app.swine_deep_panel import DEEP
-from quant_workbench_app.swine_overview import OVERVIEW_ROOT, cost_text
+from quant_workbench_app.swine_overview import OVERVIEW_ROOT, cost_text, reviewed_overview
+
+
+def test_cost_review_preserves_disclosure_dates_units_and_missing_values():
+    data, sources = reviewed_overview()
+    expected = {
+        '002714.SZ': ('2026-11', '约11.40', '2026-12-09'),
+        '603477.SH': ('2026-09', '11.92', '2026-11-02'),
+        '605296.SH': ('2026-09', '11.60', '2026-10-30'),
+        '001201.SZ': ('2026-11', '13.40', '2026-12-14'),
+        '002124.SZ': ('2026-10', '12.40', '2026-11-18'),
+        '600975.SH': (None, '未核实可比值', '2026-12-04'),
+    }
+    for row in data['companies']:
+        cost = row['cost']
+        source = sources[row['cost_source']]
+        assert ((cost or {}).get('period'), cost_text(cost), source['published_date']) == expected.pop(row['code'])
+        assert row['cost_url'] == source['url'] and source['published_date'] <= data['cost_checked_on']
+        if source['unit'] == '元/斤':
+            assert source['value'] == 5.96 and cost['value'] == 11.92
+    assert not expected
 
 
 def test_half_year_comparison_keeps_later_filings_separate_and_uses_verified_cash():

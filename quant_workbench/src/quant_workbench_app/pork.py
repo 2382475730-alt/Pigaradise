@@ -73,15 +73,9 @@ class PorkPanel(OverviewMixin, CycleViewMixin, CompanyViewMixin, ValuationViewMi
         return item
 
     def open_cost_document(self):
-        selected=self.company_table.selection()
-        cost=next((r for r in self.deep['costs'] if selected and r['code']==selected[0]),None)
-        if cost:
-            path=DEEP/cost['source_path']
-            if path.suffix=='.json':
-                rows=read(path)['data']
-                self.winfo_toplevel().document('成本公司答复原文','\n\n'.join(r['answerdate']+'\n'+r['question']+'\n'+r['answer'] for r in rows if '成本' in r['answer']))
-            else:os.startfile(path)
-        else:self.company_note.configure(text='尚无已核实的同口径完全成本原文。')
+        selected = self.company_table.selection()
+        if selected and selected[0] in self.company_verified:
+            return self.open_overview_original(self.company_verified[selected[0]]['cost_source'])
 
     def open_company_document(self,half_year=False):
         selected=self.company_table.selection()
